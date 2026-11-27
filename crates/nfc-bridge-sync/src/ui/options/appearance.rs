@@ -286,6 +286,7 @@ pub(crate) fn render_opt_appearance(
                         .color(pal.on_surface_muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     let presets = [
                         "#3B82F6", "#EF4444", "#10B981", "#8B5CF6", "#EC4899", "#F59E0B",
                     ];
@@ -294,27 +295,27 @@ pub(crate) fn render_opt_appearance(
                     let custom_active = !win_acc_on && !matched_preset;
 
                     let (eye_r, eye_resp) =
-                        ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                        ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
                     if custom_active {
-                        ui.painter().circle_filled(eye_r.center(), 14.0, pal.accent);
+                        ui.painter().circle_filled(eye_r.center(), 12.0, pal.accent);
                         ui.painter()
-                            .circle_stroke(eye_r.center(), 15.5, Stroke::new(2.5, pal.accent));
+                            .circle_stroke(eye_r.center(), 13.5, Stroke::new(2.2, pal.accent));
                         ui.painter().circle_stroke(
                             eye_r.center(),
-                            13.0,
+                            11.5,
                             Stroke::new(1.5, pal.surface_card),
                         );
                         paint_glyph(
                             ui.painter(),
                             eye_r.center(),
                             glyph::COLORIZE,
-                            15.0,
+                            14.0,
                             pal.on_accent,
                         );
                     } else {
                         ui.painter().circle(
                             eye_r.center(),
-                            13.0,
+                            11.5,
                             pal.surface,
                             Stroke::new(
                                 1.0,
@@ -329,7 +330,7 @@ pub(crate) fn render_opt_appearance(
                             ui.painter(),
                             eye_r.center(),
                             glyph::COLORIZE,
-                            15.0,
+                            14.0,
                             pal.on_surface,
                         );
                     }
@@ -345,14 +346,13 @@ pub(crate) fn render_opt_appearance(
                         g.color_picker_open = !g.color_picker_open;
                     }
 
-                    ui.add_space(6.0);
                     for hex in presets.iter().rev() {
                         let (r, gr, b) = parse_hex_rgb(hex);
                         let c = Color32::from_rgb(r, gr, b);
                         let sel = !win_acc_on && cur_upper == *hex;
                         let (cr, cresp) =
-                            ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                        ui.painter().circle_filled(cr.center(), 11.0, c);
+                            ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        ui.painter().circle_filled(cr.center(), 11.5, c);
                         if sel {
                             ui.painter()
                                 .circle_stroke(cr.center(), 13.5, Stroke::new(2.2, c));
@@ -364,7 +364,6 @@ pub(crate) fn render_opt_appearance(
                             g.persist_ui_settings();
                             super::super::repaint_active_from_guard(ui.ctx(), &g);
                         }
-                        ui.add_space(4.0);
                     }
                 });
             });
