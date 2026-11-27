@@ -12,9 +12,11 @@ use egui::{
 };
 use left_column::render_left_column;
 use modals::render_body_modals;
-use panels::{render_qr_panel, render_transport_panel};
+use panels::{
+    render_qr_panel, render_transport_panel, trigger_qr_only, trigger_relay_link_refresh,
+};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 pub(crate) fn render_main_viewport(
     core: &Arc<Mutex<SharedUiCore>>,
@@ -23,10 +25,27 @@ pub(crate) fn render_main_viewport(
 ) {
     let pal = { core.lock().unwrap().palette() };
 
-    // Auto-renovar enlace live de Relay cada ~75 s si aplica
-    {
+    // Auto-renovar QR consumido tras vinculación exitosa y sincronizar enlace live de Relay (90 s)
+    let (consumed_qr_method, need_relay_refresh) = {
         let mut g = core.lock().unwrap();
-        let need_relay_refresh = g.live.driver_online
+        let mut refresh_qr_method: Option<String> = None;
+        if let Some((seq, ref tok)) = g.live.last_consumed_pairing.clone() {
+            if seq > g.last_handled_consumed_seq {
+                g.last_handled_consumed_seq = seq;
+                if let Some(ref m) = g.qr_method {
+                    if !g.qr_loading
+                        && g.qr_data.as_ref().is_some_and(|q| q.pair_token == *tok)
+                    {
+                        refresh_qr_method = Some(m.clone());
+                    }
+                }
+                if g.live_relay_pair_token.as_deref() == Some(tok.as_str()) {
+                    g.live_relay_expires_at = None;
+                }
+            }
+        }
+        let need_relay = g.live.driver_online
+            && !g.live_relay_loading
             && g.live
                 .snapshot
                 .relay_url
@@ -34,20 +53,13 @@ pub(crate) fn render_main_viewport(
                 .is_some_and(|u| !u.is_empty())
             && g.live_relay_expires_at
                 .is_none_or(|exp| Instant::now() >= exp);
-        if need_relay_refresh {
-            g.live_relay_expires_at = Some(Instant::now() + Duration::from_secs(75));
-            let ipc = g.ipc.clone();
-            let core_c = core.clone();
-            let ctx_c = ctx.clone();
-            g.rt.spawn(async move {
-                if let Ok(qr) = ipc.request_pairing_qr("relay").await {
-                    let mut guard = core_c.lock().unwrap();
-                    guard.live_relay_link = qr.share_link;
-                    guard.live_relay_expires_at = Some(Instant::now() + Duration::from_secs(75));
-                }
-                ctx_c.request_repaint();
-            });
-        }
+        (refresh_qr_method, need_relay)
+    };
+    if let Some(method) = consumed_qr_method {
+        trigger_qr_only(core, ctx, &method);
+    }
+    if need_relay_refresh {
+        trigger_relay_link_refresh(core, ctx, false);
     }
 
     egui::Frame::new()

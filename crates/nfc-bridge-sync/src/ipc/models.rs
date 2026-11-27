@@ -150,6 +150,9 @@ pub enum IpcEvent {
         uri: String,
         share_link: Option<String>,
     },
+    PairingTokenConsumed {
+        pair_token: String,
+    },
     DeviceConnected {
         device_name: String,
         endpoint: String,
@@ -323,6 +326,7 @@ pub struct DesktopLiveState {
     pub pending_mobile_switch: Option<PendingMobileSwitchState>,
     pub pending_invalid_pairing: Option<InvalidPairingNoticeState>,
     pub invalid_pairing_queue: Vec<InvalidPairingNoticeState>,
+    pub last_consumed_pairing: Option<(u64, String)>,
     pub snapshot: TransportSnapshotData,
 }
 
@@ -357,6 +361,7 @@ impl Default for DesktopLiveState {
             pending_mobile_switch: None,
             pending_invalid_pairing: None,
             invalid_pairing_queue: Vec::new(),
+            last_consumed_pairing: None,
             snapshot: TransportSnapshotData::default(),
         }
     }

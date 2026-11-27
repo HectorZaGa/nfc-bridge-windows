@@ -19,6 +19,7 @@ pub(crate) fn render_qr_panel(
         loading,
         err,
         qr_opt,
+        live_link_opt,
         copy_temp_lbl,
         link_copied_lbl,
         copied_temp,
@@ -39,6 +40,7 @@ pub(crate) fn render_qr_panel(
             g.qr_loading,
             g.qr_error.clone(),
             g.qr_data.clone(),
+            g.live_relay_link.clone(),
             g.t("qr_copy_temp_link").to_string(),
             g.t("qr_link_copied").to_string(),
             g.copied_key
@@ -60,7 +62,12 @@ pub(crate) fn render_qr_panel(
         });
     });
 
-    let has_share = qr_opt.as_ref().is_some_and(|q| q.share_link.is_some());
+    let effective_share = if method == "relay" {
+        live_link_opt.or_else(|| qr_opt.as_ref().and_then(|q| q.share_link.clone()))
+    } else {
+        qr_opt.as_ref().and_then(|q| q.share_link.clone())
+    };
+    let has_share = effective_share.is_some();
     let bottom_block_h = if qr_opt.is_some() {
         if has_share { 112.0 } else { 76.0 }
     } else {
@@ -114,7 +121,7 @@ pub(crate) fn render_qr_panel(
     if let Some(ref qr) = qr_opt {
         let now = Instant::now();
         if now >= qr.expires_at && !loading {
-            trigger_qr_request(core, ui.ctx(), method);
+            trigger_qr_only(core, ui.ctx(), method);
         } else {
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
@@ -149,7 +156,7 @@ pub(crate) fn render_qr_panel(
                 });
             });
 
-        if let Some(ref share) = qr.share_link {
+        if let Some(ref share) = effective_share {
             ui.add_space(4.0);
             let btn_lbl = if copied_temp {
                 &link_copied_lbl
@@ -176,6 +183,18 @@ pub(crate) fn render_qr_panel(
 }
 
 pub(crate) fn trigger_qr_request(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ctx: &egui::Context,
+    method: &str,
+) {
+    if method == "relay" {
+        trigger_relay_link_refresh(core, ctx, true);
+    } else {
+        trigger_qr_only(core, ctx, method);
+    }
+}
+
+pub(crate) fn trigger_qr_only(
     core: &Arc<Mutex<SharedUiCore>>,
     ctx: &egui::Context,
     method: &str,
@@ -207,6 +226,76 @@ pub(crate) fn trigger_qr_request(
                 let mut g = core_c.lock().unwrap();
                 g.qr_loading = false;
                 g.qr_error = Some(e.to_string());
+            }
+        }
+        ctx_c.request_repaint();
+    });
+}
+
+pub(crate) fn trigger_relay_link_refresh(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ctx: &egui::Context,
+    force_sync_qr: bool,
+) {
+    let (ipc, rt, should_sync_qr) = {
+        let mut g = core.lock().unwrap();
+        if g.live_relay_loading && !force_sync_qr {
+            return;
+        }
+        g.live_relay_loading = true;
+        let sync_qr = force_sync_qr || g.qr_method.as_deref() == Some("relay");
+        if sync_qr {
+            g.qr_method = Some("relay".to_string());
+            g.qr_loading = true;
+            g.qr_error = None;
+        }
+        (g.ipc.clone(), g.rt.clone(), sync_qr)
+    };
+    let core_c = core.clone();
+    let ctx_c = ctx.clone();
+    rt.spawn(async move {
+        match ipc.request_pairing_qr("relay_link").await {
+            Ok(link_data) => {
+                let sync_qr_now = {
+                    let mut g = core_c.lock().unwrap();
+                    g.live_relay_loading = false;
+                    g.live_relay_link = link_data.share_link;
+                    g.live_relay_pair_token = Some(link_data.pair_token);
+                    g.live_relay_expires_at = Some(
+                        Instant::now() + Duration::from_secs(link_data.expires_in_secs.max(10)),
+                    );
+                    should_sync_qr || g.qr_method.as_deref() == Some("relay")
+                };
+                if sync_qr_now {
+                    match ipc.request_pairing_qr("relay").await {
+                        Ok(qr_data) => {
+                            let mut g = core_c.lock().unwrap();
+                            g.qr_loading = false;
+                            g.qr_data = Some(IssuedQrView {
+                                method: qr_data.method,
+                                pair_token: qr_data.pair_token,
+                                expires_at: Instant::now()
+                                    + Duration::from_secs(qr_data.expires_in_secs.max(10)),
+                                uri: qr_data.uri,
+                                share_link: qr_data.share_link,
+                            });
+                        }
+                        Err(e) => {
+                            let mut g = core_c.lock().unwrap();
+                            g.qr_loading = false;
+                            g.qr_error = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                let mut g = core_c.lock().unwrap();
+                g.live_relay_loading = false;
+                g.live_relay_expires_at = Some(Instant::now() + Duration::from_secs(5));
+                if should_sync_qr {
+                    g.qr_loading = false;
+                    g.qr_error = Some(e.to_string());
+                }
             }
         }
         ctx_c.request_repaint();

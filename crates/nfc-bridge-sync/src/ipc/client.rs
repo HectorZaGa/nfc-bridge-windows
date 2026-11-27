@@ -17,6 +17,7 @@ pub struct DriverIpcClient {
     state: Arc<RwLock<DesktopLiveState>>,
     cmd_tx: Arc<Mutex<Option<mpsc::Sender<IpcCommand>>>>,
     pending_qr_waiter: Arc<Mutex<Option<oneshot::Sender<IssuedQrData>>>>,
+    qr_request_lock: Arc<Mutex<()>>,
     state_notify: Arc<Notify>,
 }
 
@@ -37,6 +38,7 @@ impl DriverIpcClient {
             state: Arc::new(RwLock::new(init_state)),
             cmd_tx: Arc::new(Mutex::new(None)),
             pending_qr_waiter: Arc::new(Mutex::new(None)),
+            qr_request_lock: Arc::new(Mutex::new(())),
             state_notify: Arc::new(Notify::new()),
         }
     }
@@ -222,6 +224,7 @@ impl DriverIpcClient {
     }
 
     pub async fn request_pairing_qr(&self, method: &str) -> Result<IssuedQrData> {
+        let _qr_guard = self.qr_request_lock.lock().await;
         let (tx, rx) = oneshot::channel();
         {
             let mut waiter = self.pending_qr_waiter.lock().await;
@@ -587,6 +590,22 @@ impl DriverIpcClient {
                     let _ = waiter.send(data);
                 }
             }
+            IpcEvent::PairingTokenConsumed { pair_token } => {
+                {
+                    let mut st = self.state.write().await;
+                    let next_seq = st
+                        .last_consumed_pairing
+                        .as_ref()
+                        .map(|(s, _)| *s + 1)
+                        .unwrap_or(1);
+                    st.last_consumed_pairing = Some((next_seq, pair_token));
+                }
+                if let Ok(guard) = self.cmd_tx.try_lock() {
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.try_send(IpcCommand::GetTransportSnapshot);
+                    }
+                }
+            }
             IpcEvent::DeviceConnected {
                 device_name,
                 endpoint,
@@ -598,6 +617,11 @@ impl DriverIpcClient {
                     st.endpoint = Some(endpoint.clone());
                     st.last_device_name = Some(device_name.clone());
                     st.last_endpoint = Some(endpoint.clone());
+                }
+                if let Ok(guard) = self.cmd_tx.try_lock() {
+                    if let Some(ref tx) = *guard {
+                        let _ = tx.try_send(IpcCommand::GetTransportSnapshot);
+                    }
                 }
                 info!(
                     "[Driver] Dispositivo Android conectado: '{}' vía {}",

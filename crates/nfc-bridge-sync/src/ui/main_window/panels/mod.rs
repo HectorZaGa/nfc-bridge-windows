@@ -5,7 +5,9 @@ mod tcp;
 mod usb;
 mod wifi_direct;
 
-pub(crate) use qr::{render_qr_panel, trigger_qr_request};
+pub(crate) use qr::{
+    render_qr_panel, trigger_qr_only, trigger_qr_request, trigger_relay_link_refresh,
+};
 
 use super::super::icons::semibold;
 use super::super::state::SharedUiCore;

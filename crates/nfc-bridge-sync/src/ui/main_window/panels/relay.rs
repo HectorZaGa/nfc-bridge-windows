@@ -5,7 +5,7 @@ use super::super::super::widgets::{
     info_kv_row, primary_cta_btn, secondary_btn_accent_icon, small_secondary_btn,
     styled_singleline_input, truncate_text_to_width,
 };
-use super::qr::trigger_qr_request;
+use super::qr::{trigger_qr_request, trigger_relay_link_refresh};
 use super::{panel_header, panel_push_footer};
 use crate::ipc::IpcCommand;
 use egui::{CornerRadius, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -134,6 +134,7 @@ pub(crate) fn render_panel_relay(
             .live_relay_expires_at
             .map(|exp| exp.saturating_duration_since(Instant::now()).as_secs())
             .unwrap_or(90);
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         let countdown = format!("{}:{:02}", secs_left / 60, secs_left % 60);
         let box_w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(Vec2::new(box_w, 48.0), Sense::hover());
@@ -220,7 +221,7 @@ pub(crate) fn render_panel_relay(
 
     if relay_usable {
         if secondary_btn_accent_icon(ui, pal, glyph::REFRESH, &renew_lbl) {
-            core.lock().unwrap().live_relay_expires_at = None;
+            trigger_relay_link_refresh(core, ui.ctx(), false);
         }
     } else {
         ui.add_enabled_ui(false, |ui| {

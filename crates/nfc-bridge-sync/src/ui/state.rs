@@ -72,7 +72,10 @@ pub(crate) struct SharedUiCore {
     pub(crate) qr_error: Option<String>,
     pub(crate) qr_loading: bool,
     pub(crate) live_relay_link: Option<String>,
+    pub(crate) live_relay_pair_token: Option<String>,
     pub(crate) live_relay_expires_at: Option<Instant>,
+    pub(crate) live_relay_loading: bool,
+    pub(crate) last_handled_consumed_seq: u64,
 
     // Perfil / dropdown / renombrado inline
     pub(crate) device_dropdown_open: bool,
