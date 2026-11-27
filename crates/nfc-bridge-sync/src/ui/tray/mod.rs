@@ -42,7 +42,7 @@ pub(crate) fn estimate_tray_submenu_size(g: &SharedUiCore, kind: TraySubmenu) ->
             let count = g.live.snapshot.trusted_devices.len().clamp(1, 6) as f32;
             (218.0, 15.0 + count * 30.0 + (count - 1.0) * 2.0)
         }
-        TraySubmenu::Qr => (196.0, 15.0 + 4.0 * 30.0 + 3.0 * 2.0),
+        TraySubmenu::Qr => (154.0, 15.0 + 4.0 * 30.0 + 3.0 * 2.0),
     }
 }
 
@@ -895,7 +895,7 @@ pub(crate) fn render_tray_sub_viewport(
 
     let sub_w = match sub_kind {
         TraySubmenu::Devices => 218.0_f32,
-        TraySubmenu::Qr => 196.0_f32,
+        TraySubmenu::Qr => 154.0_f32,
     };
 
     egui::Frame::new()

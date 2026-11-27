@@ -1,6 +1,7 @@
 use super::models::{
-    save_ui_settings, DesktopLiveState, InvalidPairingNoticeState, IpcCommand, IpcEvent,
-    IssuedQrData, PendingMobileSwitchState, SyncUiSettings, TransportSnapshotData,
+    load_ui_settings_for, save_ui_settings_for, DesktopLiveState, InvalidPairingNoticeState,
+    IpcCommand, IpcEvent, IssuedQrData, PendingMobileSwitchState, SyncUiSettings,
+    TransportSnapshotData,
 };
 use super::uri::{build_wifi_direct_qr_uri, normalize_hex_color};
 use crate::driver_manager::{DriverManager, DriverStatus, DRIVER_NAMED_PIPE};
@@ -14,6 +15,7 @@ use tracing::{info, warn};
 
 #[derive(Clone)]
 pub struct DriverIpcClient {
+    product_slug: String,
     state: Arc<RwLock<DesktopLiveState>>,
     cmd_tx: Arc<Mutex<Option<mpsc::Sender<IpcCommand>>>>,
     pending_qr_waiter: Arc<Mutex<Option<oneshot::Sender<IssuedQrData>>>>,
@@ -29,12 +31,18 @@ impl Default for DriverIpcClient {
 
 impl DriverIpcClient {
     pub fn new() -> Self {
+        Self::new_for_product("sync")
+    }
+
+    pub fn new_for_product(product_slug: &str) -> Self {
         let init_state = DesktopLiveState {
             driver_installed: DriverManager::new().check_driver_status()
                 != DriverStatus::NotInstalled,
+            ui_settings: load_ui_settings_for(product_slug),
             ..Default::default()
         };
         Self {
+            product_slug: product_slug.to_string(),
             state: Arc::new(RwLock::new(init_state)),
             cmd_tx: Arc::new(Mutex::new(None)),
             pending_qr_waiter: Arc::new(Mutex::new(None)),
@@ -70,7 +78,7 @@ impl DriverIpcClient {
             },
             settings_sidebar_compact: settings.settings_sidebar_compact,
         };
-        save_ui_settings(&clean);
+        save_ui_settings_for(&self.product_slug, &clean);
         let mut st = self.state.write().await;
         st.ui_settings = clean;
     }

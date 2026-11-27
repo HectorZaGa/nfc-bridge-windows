@@ -124,14 +124,19 @@ pub fn resolve_data_directory() -> (bool, PathBuf) {
     (false, installed_app_data_dir())
 }
 
-/// Ruta activa para `sync_ui_settings.json` respetando modo portable e instalado.
-pub fn ui_settings_path() -> PathBuf {
+/// Ruta activa para `<product>_ui_settings.json` respetando modo portable e instalado.
+pub fn ui_settings_path_for(product_slug: &str) -> PathBuf {
+    let file_name = if product_slug == "tools" {
+        "tools_ui_settings.json"
+    } else {
+        "sync_ui_settings.json"
+    };
     let (is_portable, exe_dir) = is_portable_execution();
     if is_portable {
         if let Some(dir) = exe_dir {
-            let local_settings = dir.join("sync_ui_settings.json");
+            let local_settings = dir.join(file_name);
             if !local_settings.exists() {
-                let legacy = installed_app_data_dir().join("sync_ui_settings.json");
+                let legacy = installed_app_data_dir().join(file_name);
                 if legacy.exists() {
                     let _ = std::fs::copy(&legacy, &local_settings);
                 }
@@ -139,7 +144,11 @@ pub fn ui_settings_path() -> PathBuf {
             return local_settings;
         }
     }
-    installed_app_data_dir().join("sync_ui_settings.json")
+    installed_app_data_dir().join(file_name)
+}
+
+pub fn ui_settings_path() -> PathBuf {
+    ui_settings_path_for("sync")
 }
 
 /// Diccionarios de internacionalización incrustados (únicamente ~22 KB).

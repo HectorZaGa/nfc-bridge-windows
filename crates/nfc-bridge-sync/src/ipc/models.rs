@@ -1,4 +1,4 @@
-use crate::config::ui_settings_path;
+use crate::config::ui_settings_path_for;
 use crate::platform::read_windows_accent_hex;
 use serde::{Deserialize, Serialize};
 
@@ -230,6 +230,19 @@ pub struct SyncUiSettings {
     pub settings_sidebar_compact: bool,
 }
 
+impl SyncUiSettings {
+    pub fn default_for_product(product_slug: &str) -> Self {
+        Self {
+            custom_accent_hex: if product_slug == "tools" {
+                "#EF4444".to_string()
+            } else {
+                "#3B82F6".to_string()
+            },
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for SyncUiSettings {
     fn default() -> Self {
         Self {
@@ -367,21 +380,29 @@ impl Default for DesktopLiveState {
     }
 }
 
-pub fn load_ui_settings() -> SyncUiSettings {
-    std::fs::read_to_string(ui_settings_path())
+pub fn load_ui_settings_for(product_slug: &str) -> SyncUiSettings {
+    std::fs::read_to_string(ui_settings_path_for(product_slug))
         .ok()
         .and_then(|s| serde_json::from_str::<SyncUiSettings>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_else(|| SyncUiSettings::default_for_product(product_slug))
 }
 
-pub fn save_ui_settings(cfg: &SyncUiSettings) {
-    let path = ui_settings_path();
+pub fn save_ui_settings_for(product_slug: &str, cfg: &SyncUiSettings) {
+    let path = ui_settings_path_for(product_slug);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
         let _ = std::fs::write(path, json);
     }
+}
+
+pub fn load_ui_settings() -> SyncUiSettings {
+    load_ui_settings_for("sync")
+}
+
+pub fn save_ui_settings(cfg: &SyncUiSettings) {
+    save_ui_settings_for("sync", cfg)
 }
 
 #[cfg(test)]

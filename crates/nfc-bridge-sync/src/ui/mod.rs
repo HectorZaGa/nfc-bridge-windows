@@ -151,7 +151,7 @@ pub fn run_desktop_ui(
         hsv_v: v0.max(0.15),
         hsv_hex_buf: rgb_to_hex(r0, g0, b0),
         recent_accents: vec![
-            "#06B6D4".to_string(),
+            "#EF4444".to_string(),
             "#10B981".to_string(),
             "#8B5CF6".to_string(),
             "#EC4899".to_string(),

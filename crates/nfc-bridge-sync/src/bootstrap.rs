@@ -75,7 +75,7 @@ pub fn run_desktop_app(spec: DesktopLaunchSpec, config: AppConfig) -> Result<()>
     ensure_driver_running();
 
     let rt = tokio::runtime::Runtime::new()?;
-    let ipc_client = DriverIpcClient::new();
+    let ipc_client = DriverIpcClient::new_for_product(spec.product_slug);
     let updater = DesktopUpdater::new();
 
     rt.block_on(async {

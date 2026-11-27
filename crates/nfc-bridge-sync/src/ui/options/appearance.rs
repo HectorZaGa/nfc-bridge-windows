@@ -301,7 +301,7 @@ pub(crate) fn render_opt_appearance(
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let presets = [
-                        "#3B82F6", "#06B6D4", "#10B981", "#8B5CF6", "#EC4899", "#F59E0B",
+                        "#3B82F6", "#EF4444", "#10B981", "#8B5CF6", "#EC4899", "#F59E0B",
                     ];
                     let cur_upper = custom_hex.to_uppercase();
                     let matched_preset = !win_acc_on && presets.iter().any(|p| *p == cur_upper);

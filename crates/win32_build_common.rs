@@ -126,7 +126,7 @@ fn emit_win32_exe_resources(spec: &Win32ResourceSpec<'_>) {
     );
 
     let app_bgra = if spec.bin_name.contains("tools") {
-        [212, 182, 6, 255] // #06B6D4 cyan para diferenciar Tools
+        [68, 68, 239, 255] // #EF4444 rojo para diferenciar Tools
     } else if spec.bin_name.contains("driver") {
         [129, 185, 16, 255] // #10B981 emerald para Driver
     } else {
