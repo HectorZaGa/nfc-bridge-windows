@@ -266,7 +266,7 @@ pub(crate) fn render_left_column(
                         .rect_filled(hover_rect, CornerRadius::same(8), pal.surface_elevated);
                 }
 
-                let content_r = hover_rect.shrink2(Vec2::new(8.0, 4.0));
+                let content_r = hover_rect.shrink(4.0);
                 let icon_box = Rect::from_min_size(content_r.min, Vec2::splat(40.0));
                 let (ic_bg, ic_border, ic_fg) = if is_connected {
                     (pal.accent_soft, pal.accent_border, pal.accent)
@@ -471,9 +471,9 @@ pub(crate) fn render_left_column(
         .fill(pal.surface_card)
         .stroke(Stroke::new(1.0, pal.outline))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 4))
+        .inner_margin(Margin::same(6))
         .show(ui, |ui| {
-            let full_w = (col_w - 20.0).max(200.0);
+            let full_w = (col_w - 12.0).max(200.0);
             ui.set_min_width(full_w);
             ui.set_max_width(full_w);
             let ro_gal = ui.painter().layout_no_wrap(
@@ -490,7 +490,7 @@ pub(crate) fn render_left_column(
                     let text_w = (full_w - ro_w - 8.0).max(80.0);
                     let (info_rect, _) = ui.allocate_exact_size(Vec2::new(text_w, 22.0), Sense::hover());
                     ui.painter().circle_filled(
-                        Pos2::new(info_rect.left() + 4.0, info_rect.center().y),
+                        Pos2::new(info_rect.left() + 8.0, info_rect.center().y),
                         3.5,
                         reader_bar_col,
                     );
@@ -498,11 +498,11 @@ pub(crate) fn render_left_column(
                         reader_bar_txt,
                         FontId::proportional(11.0),
                         pal.on_surface_muted,
-                        (text_w - 14.0).max(40.0),
+                        (text_w - 18.0).max(40.0),
                     );
                     ui.painter().with_clip_rect(info_rect).galley(
                         Pos2::new(
-                            info_rect.left() + 12.0,
+                            info_rect.left() + 16.0,
                             info_rect.center().y - info_gal.size().y * 0.5,
                         ),
                         info_gal,
