@@ -1,8 +1,7 @@
-use super::super::icons::semibold;
 use super::super::state::SharedUiCore;
 use super::super::theme::ThemePalette;
 use super::super::widgets::{
-    paint_divider, small_accent_btn, styled_singleline_input, switch_pill_btn,
+    paint_divider, setting_toggle_row, small_accent_btn, styled_singleline_input,
 };
 use crate::ipc::IpcCommand;
 use egui::{Align, CornerRadius, FontId, Layout, Margin, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -77,74 +76,46 @@ pub(crate) fn render_opt_network(
             ui.set_min_width(ui.available_width());
 
             if is_sync_app {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(autostart_title)
-                                .font(semibold(14.0))
-                                .color(pal.on_surface),
-                        );
-                        ui.label(
-                            RichText::new(autostart_desc)
-                                .size(11.0)
-                                .color(pal.on_surface_muted),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let st_lbl = {
-                            core.lock()
-                                .unwrap()
-                                .t(if autostart_on { "state_on" } else { "state_off" })
-                                .to_string()
-                        };
-                        if switch_pill_btn(ui, pal, &st_lbl, autostart_on) {
-                            let next = !autostart_on;
-                            let mut g = core.lock().unwrap();
-                            g.autostart_enabled = next;
-                            g.app_config.autostart_with_windows = next;
-                            let _ = g.app_config.save();
-                            #[cfg(windows)]
-                            {
-                                let _ = crate::platform::set_windows_autostart("NfcBridgeSync", next);
-                            }
-                        }
-                    });
-                });
+                if setting_toggle_row(
+                    ui,
+                    pal,
+                    &autostart_title,
+                    &autostart_desc,
+                    autostart_on,
+                    0.0,
+                    |_| {},
+                ) {
+                    let next = !autostart_on;
+                    let mut g = core.lock().unwrap();
+                    g.autostart_enabled = next;
+                    g.app_config.autostart_with_windows = next;
+                    let _ = g.app_config.save();
+                    #[cfg(windows)]
+                    {
+                        let _ = crate::platform::set_windows_autostart("NfcBridgeSync", next);
+                    }
+                }
 
                 ui.add_space(10.0);
                 paint_divider(ui, pal);
                 ui.add_space(10.0);
             }
 
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(auto_title)
-                            .font(semibold(14.0))
-                            .color(pal.on_surface),
-                    );
-                    ui.label(
-                        RichText::new(auto_desc)
-                            .size(11.0)
-                            .color(pal.on_surface_muted),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let st_lbl = {
-                        core.lock()
-                            .unwrap()
-                            .t(if auto_on { "state_on" } else { "state_off" })
-                            .to_string()
-                    };
-                    if switch_pill_btn(ui, pal, &st_lbl, auto_on) {
-                        let mut g = core.lock().unwrap();
-                        g.auto_mobile_optimistic = !auto_on;
-                        g.auto_mobile_dirty_until =
-                            Some(Instant::now() + Duration::from_millis(1600));
-                        g.send_ipc(IpcCommand::SetAutoAcceptMobileSwitch { enabled: !auto_on });
-                    }
-                });
-            });
+            if setting_toggle_row(
+                ui,
+                pal,
+                &auto_title,
+                &auto_desc,
+                auto_on,
+                0.0,
+                |_| {},
+            ) {
+                let mut g = core.lock().unwrap();
+                g.auto_mobile_optimistic = !auto_on;
+                g.auto_mobile_dirty_until =
+                    Some(Instant::now() + Duration::from_millis(1600));
+                g.send_ipc(IpcCommand::SetAutoAcceptMobileSwitch { enabled: !auto_on });
+            }
 
             ui.add_space(10.0);
             paint_divider(ui, pal);

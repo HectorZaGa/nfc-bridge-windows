@@ -1,7 +1,7 @@
 use super::super::icons::{glyph, paint_chevron_y, paint_glyph, semibold};
 use super::super::state::SharedUiCore;
 use super::super::theme::{parse_hex_rgb, rgb_to_hex, rgb_to_hsv, ThemePalette};
-use super::super::widgets::{paint_color_hex_chip, paint_divider, switch_pill_btn};
+use super::super::widgets::{paint_color_hex_chip, paint_divider, setting_toggle_row};
 use egui::{
     Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke,
     StrokeKind, Vec2,
@@ -255,38 +255,24 @@ pub(crate) fn render_opt_appearance(
             ui.add_space(10.0);
 
             // 3. Color de acento de Windows
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(win_acc_title)
-                            .font(semibold(14.0))
-                            .color(pal.on_surface),
-                    );
-                    ui.label(
-                        RichText::new(win_acc_desc)
-                            .size(11.0)
-                            .color(pal.on_surface_muted),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let state_lbl = {
-                        core.lock()
-                            .unwrap()
-                            .t(if win_acc_on { "state_on" } else { "state_off" })
-                            .to_string()
-                    };
-                    if switch_pill_btn(ui, pal, &state_lbl, win_acc_on) {
-                        let mut g = core.lock().unwrap();
-                        g.live.ui_settings.use_windows_accent =
-                            !g.live.ui_settings.use_windows_accent;
-                        g.persist_ui_settings();
-                        super::super::repaint_active_from_guard(ui.ctx(), &g);
-                    }
-                    ui.add_space(6.0);
+            if setting_toggle_row(
+                ui,
+                pal,
+                &win_acc_title,
+                &win_acc_desc,
+                win_acc_on,
+                80.0,
+                |ui| {
                     let (wr, wg, wb) = parse_hex_rgb(&win_hex);
                     paint_color_hex_chip(ui, pal, Color32::from_rgb(wr, wg, wb), &win_hex);
-                });
-            });
+                },
+            ) {
+                let mut g = core.lock().unwrap();
+                g.live.ui_settings.use_windows_accent =
+                    !g.live.ui_settings.use_windows_accent;
+                g.persist_ui_settings();
+                super::super::repaint_active_from_guard(ui.ctx(), &g);
+            }
 
             ui.add_space(10.0);
             paint_divider(ui, pal);

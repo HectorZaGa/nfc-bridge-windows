@@ -2,7 +2,7 @@ use super::super::icons::{paint_refresh_spin, semibold};
 use super::super::state::SharedUiCore;
 use super::super::theme::ThemePalette;
 use super::super::widgets::{
-    paint_divider, paint_inline_capsule, small_accent_btn, switch_pill_btn,
+    paint_divider, paint_inline_capsule, small_accent_btn, toggle_switch,
 };
 use crate::updater::UpdatesOverviewState;
 use egui::{Align, CornerRadius, FontId, Layout, Margin, Pos2, RichText, Sense, Stroke, Vec2};
@@ -22,8 +22,8 @@ pub(crate) fn render_opt_updates(
         sync_ver,
         auto_app,
         auto_drv,
-        auto_on_lbl,
-        auto_off_lbl,
+        auto_upd_lbl,
+        auto_upd_hint,
         portable_lbl,
         dl_lbl,
         inst_drv_lbl,
@@ -57,8 +57,8 @@ pub(crate) fn render_opt_updates(
             g.live.sync_version.clone(),
             g.live.ui_settings.auto_update_app,
             g.live.ui_settings.auto_update_driver,
-            g.t("settings_auto_prefix_on").to_string(),
-            g.t("settings_auto_prefix_off").to_string(),
+            g.t("settings_auto_update_short").to_string(),
+            g.t("settings_auto_update_hint").to_string(),
             g.t("settings_mode_portable").to_string(),
             g.t("settings_btn_download_install").to_string(),
             g.t("settings_btn_install_driver").to_string(),
@@ -172,22 +172,30 @@ pub(crate) fn render_opt_updates(
                     ui.add_space(4.0);
                     paint_inline_capsule(ui, &portable_lbl, true, pal);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if switch_pill_btn(
-                        ui,
-                        pal,
-                        if auto_app {
-                            &auto_on_lbl
-                        } else {
-                            &auto_off_lbl
-                        },
-                        auto_app,
-                    ) {
+                if render_auto_update_switch(
+                    ui,
+                    pal,
+                    auto_app,
+                    &auto_upd_lbl,
+                    &auto_upd_hint,
+                ) {
+                    let next = !auto_app;
+                    let trigger = {
                         let mut g = core.lock().unwrap();
-                        g.live.ui_settings.auto_update_app = !auto_app;
+                        g.live.ui_settings.auto_update_app = next;
                         g.persist_ui_settings();
+                        if next && upd.app_status == "available" {
+                            Some((g.updater.clone(), g.rt.clone()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((u_bg, rt)) = trigger {
+                        rt.spawn(async move {
+                            let _ = u_bg.install_app_update().await;
+                        });
                     }
-                });
+                }
             });
             ui.add_space(4.0);
             ui.label(
@@ -200,11 +208,11 @@ pub(crate) fn render_opt_updates(
                     }),
             );
 
-            if upd.app_status == "available"
-                || upd.app_status == "downloading"
+            let show_app_btn = upd.app_status == "downloading"
                 || upd.app_status == "installed_restart"
                 || upd.pending_restart
-            {
+                || (upd.app_status == "available" && !auto_app);
+            if show_app_btn {
                 ui.add_space(6.0);
                 let lbl = if upd.app_status == "installed_restart" || upd.pending_restart {
                     &restart_lbl
@@ -213,7 +221,7 @@ pub(crate) fn render_opt_updates(
                 } else {
                     &dl_lbl
                 };
-                if small_accent_btn(ui, pal, lbl, 160.0, 28.0) && upd.app_status != "downloading" {
+                if small_accent_btn(ui, pal, lbl, 136.0, 28.0) && upd.app_status != "downloading" {
                     let g = core.lock().unwrap();
                     let u_bg = g.updater.clone();
                     let is_res = upd.app_status == "installed_restart" || upd.pending_restart;
@@ -249,22 +257,37 @@ pub(crate) fn render_opt_updates(
                         .unwrap_or_else(|| "--".to_string())
                 };
                 paint_inline_capsule(ui, &dv_str, true, pal);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if switch_pill_btn(
-                        ui,
-                        pal,
-                        if auto_drv {
-                            &auto_on_lbl
-                        } else {
-                            &auto_off_lbl
-                        },
-                        auto_drv,
-                    ) {
+                if render_auto_update_switch(
+                    ui,
+                    pal,
+                    auto_drv,
+                    &auto_upd_lbl,
+                    &auto_upd_hint,
+                ) {
+                    let next = !auto_drv;
+                    let trigger = {
                         let mut g = core.lock().unwrap();
-                        g.live.ui_settings.auto_update_driver = !auto_drv;
+                        g.live.ui_settings.auto_update_driver = next;
                         g.persist_ui_settings();
+                        if next && driver_installed && upd.driver_status == "available" {
+                            Some((g.updater.clone(), g.rt.clone()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((u_bg, rt)) = trigger {
+                        let core_c = core.clone();
+                        let ctx_c = ui.ctx().clone();
+                        rt.spawn(async move {
+                            let _ = u_bg.install_or_update_driver(true).await;
+                            let snap = u_bg.snapshot().await;
+                            if let Ok(mut guard) = core_c.lock() {
+                                guard.updates = snap;
+                                super::super::repaint_active_from_guard(&ctx_c, &guard);
+                            }
+                        });
                     }
-                });
+                }
             });
             ui.add_space(4.0);
             ui.label(
@@ -279,19 +302,18 @@ pub(crate) fn render_opt_updates(
                     }),
             );
 
+            let start_driver_action = driver_installed && !driver_online;
+            let install_or_upd_action =
+                !driver_installed || (upd.driver_status == "available" && !auto_drv);
             if upd.driver_status == "downloading"
-                || upd.driver_status == "available"
-                || !driver_installed
-                || !driver_online
+                || start_driver_action
+                || install_or_upd_action
             {
                 ui.add_space(6.0);
-                let start_driver_action = driver_installed && !driver_online;
-                let install_or_upd_action =
-                    !driver_installed || upd.driver_status == "available";
                 let core_c = core.clone();
                 let ctx_c = ui.ctx().clone();
                 if upd.driver_status == "downloading" {
-                    let _ = small_accent_btn(ui, pal, &dl_ing_lbl, 148.0, 28.0);
+                    let _ = small_accent_btn(ui, pal, &dl_ing_lbl, 136.0, 28.0);
                 } else {
                     ui.horizontal(|ui| {
                         if start_driver_action && small_accent_btn(ui, pal, &start_drv_lbl, 148.0, 28.0)
@@ -309,7 +331,7 @@ pub(crate) fn render_opt_updates(
                             } else {
                                 &dl_lbl
                             };
-                            if small_accent_btn(ui, pal, lbl, 152.0, 28.0) {
+                            if small_accent_btn(ui, pal, lbl, 136.0, 28.0) {
                                 let g = core.lock().unwrap();
                                 let u_bg = g.updater.clone();
                                 g.rt.spawn(async move {
@@ -326,6 +348,24 @@ pub(crate) fn render_opt_updates(
                 }
             }
         });
+}
+
+fn render_auto_update_switch(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    on: bool,
+    label: &str,
+    hint: &str,
+) -> bool {
+    let mut clicked = false;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        clicked = toggle_switch(ui, pal, on, label);
+        ui.add_space(6.0);
+        let lbl_col = if on { pal.on_surface } else { pal.on_surface_muted };
+        ui.label(RichText::new(label).size(11.5).color(lbl_col))
+            .on_hover_text(hint);
+    });
+    clicked
 }
 
 fn translate_upd_msg(g: &SharedUiCore, is_app: bool, u: &UpdatesOverviewState) -> String {

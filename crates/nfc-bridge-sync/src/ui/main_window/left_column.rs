@@ -220,6 +220,7 @@ pub(crate) fn render_left_column(
     });
     ui.add_space(4.0);
 
+    let col_w = ui.available_width();
     let mut sel_btn_rect = Rect::NOTHING;
     let card_resp = egui::Frame::new()
         .fill(pal.surface_card)
@@ -227,14 +228,21 @@ pub(crate) fn render_left_column(
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(6))
         .show(ui, |ui| {
-            let full_w = ui.available_width();
+            let full_w = (col_w - 12.0).max(200.0);
+            ui.set_min_width(full_w);
+            ui.set_max_width(full_w);
             let lbl_gal = ui.painter().layout_no_wrap(
                 pause_lbl.clone(),
                 FontId::proportional(12.0),
                 pal.on_surface,
             );
             let pause_btn_w = (lbl_gal.size().x + 38.0).clamp(74.0, 92.0);
-            let right_controls_w = 6.0 + pause_btn_w + 6.0 + 32.0 + 6.0;
+            let controls_w = if !driver_online && !driver_installed {
+                (pause_btn_w + 6.0 + 32.0).max(112.0)
+            } else {
+                pause_btn_w + 6.0 + 32.0
+            };
+            let right_controls_w = 6.0 + controls_w;
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -465,7 +473,9 @@ pub(crate) fn render_left_column(
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(10, 4))
         .show(ui, |ui| {
-            let full_w = ui.available_width();
+            let full_w = (col_w - 20.0).max(200.0);
+            ui.set_min_width(full_w);
+            ui.set_max_width(full_w);
             let ro_gal = ui.painter().layout_no_wrap(
                 readonly_lbl.clone(),
                 FontId::proportional(11.0),
@@ -476,6 +486,7 @@ pub(crate) fn render_left_column(
                 Vec2::new(full_w, 22.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     let text_w = (full_w - ro_w - 8.0).max(80.0);
                     let (info_rect, _) = ui.allocate_exact_size(Vec2::new(text_w, 22.0), Sense::hover());
                     ui.painter().circle_filled(
@@ -498,66 +509,65 @@ pub(crate) fn render_left_column(
                         pal.on_surface_muted,
                     );
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (ro_rect, ro_resp) = ui.allocate_exact_size(
-                            Vec2::new(ro_w, 22.0),
-                            if driver_online { Sense::click() } else { Sense::hover() },
-                        );
-                        let (bg, border, fg) = if !driver_online {
-                            (
-                                pal.surface_elevated.gamma_multiply(0.35),
-                                pal.outline.gamma_multiply(0.35),
-                                pal.on_surface_muted.gamma_multiply(0.4),
-                            )
-                        } else if read_only_on {
-                            (pal.amber_soft, pal.amber_pause, pal.amber_pause)
-                        } else {
-                            (
-                                if ro_resp.hovered() {
-                                    pal.surface_elevated
-                                } else {
-                                    Color32::TRANSPARENT
-                                },
-                                pal.outline,
-                                pal.on_surface_muted,
-                            )
-                        };
-                        ui.painter().rect(
-                            ro_rect,
-                            CornerRadius::same(6),
-                            bg,
-                            Stroke::new(1.0, border),
-                            StrokeKind::Inside,
-                        );
-                        if read_only_on {
-                            paint_glyph(
-                                ui.painter(),
-                                Pos2::new(ro_rect.left() + 10.0, ro_rect.center().y),
-                                glyph::CHECK,
-                                12.0,
-                                fg,
-                            );
-                        } else {
-                            ui.painter().circle_stroke(
-                                Pos2::new(ro_rect.left() + 10.0, ro_rect.center().y),
-                                4.0,
-                                Stroke::new(1.2, fg),
-                            );
-                        }
-                        ui.painter().text(
-                            Pos2::new(ro_rect.left() + 20.0, ro_rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            readonly_lbl,
-                            FontId::proportional(11.0),
+                    ui.add_space(8.0);
+                    let (ro_rect, ro_resp) = ui.allocate_exact_size(
+                        Vec2::new(ro_w, 22.0),
+                        if driver_online { Sense::click() } else { Sense::hover() },
+                    );
+                    let (bg, border, fg) = if !driver_online {
+                        (
+                            pal.surface_elevated.gamma_multiply(0.35),
+                            pal.outline.gamma_multiply(0.35),
+                            pal.on_surface_muted.gamma_multiply(0.4),
+                        )
+                    } else if read_only_on {
+                        (pal.amber_soft, pal.amber_pause, pal.amber_pause)
+                    } else {
+                        (
+                            if ro_resp.hovered() {
+                                pal.surface_elevated
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                            pal.outline,
+                            pal.on_surface_muted,
+                        )
+                    };
+                    ui.painter().rect(
+                        ro_rect,
+                        CornerRadius::same(6),
+                        bg,
+                        Stroke::new(1.0, border),
+                        StrokeKind::Inside,
+                    );
+                    if read_only_on {
+                        paint_glyph(
+                            ui.painter(),
+                            Pos2::new(ro_rect.left() + 10.0, ro_rect.center().y),
+                            glyph::CHECK,
+                            12.0,
                             fg,
                         );
-                        if driver_online && ro_resp.clicked() {
-                            core.lock()
-                                .unwrap()
-                                .send_ipc(IpcCommand::SetReadOnly { enabled: !read_only_on });
-                        }
-                        ro_resp.on_hover_text(readonly_hint);
-                    });
+                    } else {
+                        ui.painter().circle_stroke(
+                            Pos2::new(ro_rect.left() + 10.0, ro_rect.center().y),
+                            4.0,
+                            Stroke::new(1.2, fg),
+                        );
+                    }
+                    ui.painter().text(
+                        Pos2::new(ro_rect.left() + 20.0, ro_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        readonly_lbl,
+                        FontId::proportional(11.0),
+                        fg,
+                    );
+                    if driver_online && ro_resp.clicked() {
+                        core.lock()
+                            .unwrap()
+                            .send_ipc(IpcCommand::SetReadOnly { enabled: !read_only_on });
+                    }
+                    ro_resp.on_hover_text(readonly_hint);
                 },
             );
         });

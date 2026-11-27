@@ -341,33 +341,97 @@ pub(crate) fn small_danger_btn(
     resp.clicked()
 }
 
-pub(crate) fn switch_pill_btn(
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let mix = |x: u8, y: u8| -> u8 {
+        ((x as f32) + ((y as f32) - (x as f32)) * t).round().clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), mix(a.a(), b.a()))
+}
+
+pub(crate) fn toggle_switch(
     ui: &mut egui::Ui,
     pal: &ThemePalette,
-    label: &str,
     on: bool,
+    a11y_label: &str,
 ) -> bool {
-    let fg = if on {
-        pal.accent_on_soft
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(40.0, 22.0), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), on, a11y_label)
+    });
+    let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.14);
+
+    let off_bg = if resp.hovered() {
+        pal.surface_elevated
     } else {
-        pal.on_surface_muted
+        pal.surface
     };
-    let font = FontId::proportional(11.0);
-    let dy = cap_center_offset_y(ui.painter(), &font);
-    let gal = ui.painter().layout_no_wrap(label.to_string(), font, fg);
-    let w = (gal.size().x + 20.0).max(74.0);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let on_bg = if resp.hovered() {
+        pal.accent.gamma_multiply(0.92)
+    } else {
+        pal.accent
+    };
+    let track_bg = lerp_color(off_bg, on_bg, t);
+    let track_border = lerp_color(pal.outline, pal.accent, t);
     ui.painter().rect(
         r,
-        CornerRadius::same(8),
-        if on { pal.accent_soft } else { pal.surface },
-        Stroke::new(1.0, if on { pal.accent_border } else { pal.outline }),
+        CornerRadius::same(11),
+        track_bg,
+        Stroke::new(1.0, track_border),
         StrokeKind::Inside,
     );
-    ui.painter().galley(
-        Pos2::new(r.center().x - gal.size().x * 0.5, r.center().y - dy),
-        gal,
-        fg,
-    );
+
+    let thumb_x = egui::lerp((r.left() + 11.0)..=(r.right() - 11.0), t);
+    let thumb_col = lerp_color(pal.on_surface_muted, pal.on_accent, t);
+    ui.painter()
+        .circle_filled(Pos2::new(thumb_x, r.center().y), 7.5, thumb_col);
+
     resp.clicked()
+}
+
+pub(crate) fn setting_toggle_row(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    title: &str,
+    desc: &str,
+    on: bool,
+    extra_right_w: f32,
+    add_extra: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let row_w = ui.available_width();
+    let reserve_w = 40.0 + 12.0 + if extra_right_w > 0.0 { extra_right_w + 8.0 } else { 0.0 };
+    let text_w = (row_w - reserve_w).max(160.0);
+    let mut clicked = false;
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(row_w, 0.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_max_width(text_w);
+                    ui.label(
+                        egui::RichText::new(title)
+                            .font(super::super::icons::semibold(14.0))
+                            .color(pal.on_surface),
+                    );
+                    ui.label(
+                        egui::RichText::new(desc)
+                            .size(11.0)
+                            .color(pal.on_surface_muted),
+                    );
+                },
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                clicked = toggle_switch(ui, pal, on, title);
+                if extra_right_w > 0.0 {
+                    ui.add_space(8.0);
+                    add_extra(ui);
+                }
+            });
+        },
+    );
+
+    clicked
 }
