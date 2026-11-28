@@ -11,6 +11,6 @@ pub use client::DriverIpcClient;
 pub use models::{
     load_ui_settings, save_ui_settings, DesktopLiveState, InvalidPairingNoticeState, IpcCommand,
     IpcEvent, IssuedQrData, PendingMobileSwitchState, SyncUiSettings, TransportSnapshotData,
-    TrustedDeviceInfo,
+    TrustedDeviceInfo, USB_EPHEMERAL_DEVICE_ID,
 };
 pub use uri::{build_wifi_direct_qr_uri, normalize_hex_color};

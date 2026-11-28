@@ -187,7 +187,7 @@ pub(crate) fn render_left_column(
             d_meta,
             l_col,
             tr_ic,
-            !snap.trusted_devices.is_empty(),
+            !snap.trusted_devices.is_empty() || snap.usb_connected || snap.usb_cable_present,
             g.device_dropdown_open,
             st.connected,
             st.paused,

@@ -111,6 +111,9 @@ impl DriverIpcClient {
     }
 
     pub async fn select_saved_profile(&self, device_id: &str) {
+        if device_id == crate::ipc::models::USB_EPHEMERAL_DEVICE_ID {
+            return;
+        }
         let mut st = self.state.write().await;
         let target_dev = st
             .snapshot
@@ -478,6 +481,10 @@ impl DriverIpcClient {
                 usb_enabled,
                 usb_auto_connect,
                 usb_connected,
+                usb_cable_present,
+                usb_peer_name,
+                usb_peer_mobile_id,
+                usb_peer_os,
                 driver_version,
                 driver_build_id,
                 tcp_ip_override,
@@ -507,6 +514,10 @@ impl DriverIpcClient {
                     usb_enabled,
                     usb_auto_connect,
                     usb_connected,
+                    usb_cable_present,
+                    usb_peer_name,
+                    usb_peer_mobile_id,
+                    usb_peer_os,
                     driver_version,
                     driver_build_id,
                     tcp_ip_override,

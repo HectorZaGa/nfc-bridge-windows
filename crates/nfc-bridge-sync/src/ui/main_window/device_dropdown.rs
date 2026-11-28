@@ -3,11 +3,17 @@ use super::super::state::SharedUiCore;
 use super::super::theme::ThemePalette;
 use super::super::widgets::{styled_singleline_input, truncate_text_to_width};
 use super::left_column::transport_glyph;
+use crate::ipc::{TrustedDeviceInfo, USB_EPHEMERAL_DEVICE_ID};
 use crate::ipc::IpcCommand;
 use egui::{
     Color32, CornerRadius, FontId, Id, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use std::sync::{Arc, Mutex};
+
+struct DropdownDeviceItem {
+    info: TrustedDeviceInfo,
+    is_ephemeral: bool,
+}
 
 pub(crate) fn render_device_dropdown_overlay(
     core: &Arc<Mutex<SharedUiCore>>,
@@ -15,6 +21,7 @@ pub(crate) fn render_device_dropdown_overlay(
     pal: &ThemePalette,
     card_anchor_rect: Rect,
     sel_btn_rect: Rect,
+    body_rect: Rect,
 ) {
     let (
         devices,
@@ -28,18 +35,72 @@ pub(crate) fn render_device_dropdown_overlay(
         ph_lbl,
         short_disconn,
         short_paused,
+        usb_avail_lbl,
     ) = {
         let mut g = core.lock().unwrap();
         if !g.device_dropdown_open {
             return;
         }
-        if g.live.snapshot.trusted_devices.is_empty() {
+        let st = &g.live;
+        let snap = &st.snapshot;
+        let saved_non_usb: Vec<TrustedDeviceInfo> = snap
+            .trusted_devices
+            .iter()
+            .filter(|d| !d.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb")))
+            .cloned()
+            .collect();
+        let show_usb = snap.usb_connected
+            || snap.usb_cable_present
+            || (st.connected
+                && (st.active_device_id.as_deref() == Some(USB_EPHEMERAL_DEVICE_ID)
+                    || st.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb"))));
+        let mut items: Vec<DropdownDeviceItem> = Vec::with_capacity(saved_non_usb.len() + 1);
+        if show_usb {
+            let usb_name = if st.connected && st.transport.as_deref() == Some("usb") {
+                st.device_name.clone()
+            } else {
+                None
+            }
+            .or_else(|| snap.usb_peer_name.clone())
+            .or_else(|| if st.connected { st.device_name.clone() } else { None })
+            .or_else(|| saved_non_usb.first().map(|d| d.device_name.clone()))
+            .unwrap_or_else(|| g.t("device_android_fallback").to_string());
+            let usb_mid = snap
+                .usb_peer_mobile_id
+                .clone()
+                .or_else(|| if st.connected { st.mobile_id.clone() } else { None })
+                .or_else(|| saved_non_usb.first().and_then(|d| d.mobile_id.clone()));
+            let usb_os = snap
+                .usb_peer_os
+                .clone()
+                .or_else(|| if st.connected { st.device_os.clone() } else { None })
+                .or_else(|| Some("android".to_string()));
+            items.push(DropdownDeviceItem {
+                info: TrustedDeviceInfo {
+                    device_id: USB_EPHEMERAL_DEVICE_ID.to_string(),
+                    device_name: usb_name,
+                    created_unix: 0,
+                    mobile_id: usb_mid,
+                    device_os: usb_os,
+                    transport: Some("usb".to_string()),
+                    endpoint: Some("USB-AOA".to_string()),
+                },
+                is_ephemeral: true,
+            });
+        }
+        for d in saved_non_usb {
+            items.push(DropdownDeviceItem {
+                info: d,
+                is_ephemeral: false,
+            });
+        }
+        if items.is_empty() {
             g.device_dropdown_open = false;
             g.editing_device_id = None;
             return;
         }
         (
-            g.live.snapshot.trusted_devices.clone(),
+            items,
             g.live.active_device_id.clone(),
             g.live.selected_device_id.clone(),
             g.live.connected,
@@ -50,6 +111,7 @@ pub(crate) fn render_device_dropdown_overlay(
             g.t("device_name_placeholder").to_string(),
             g.t("device_disconnected_short").to_string(),
             g.t("device_paused_short").to_string(),
+            g.t("device_usb_available").to_string(),
         )
     };
 
@@ -60,9 +122,16 @@ pub(crate) fn render_device_dropdown_overlay(
     let inner_w = (card_anchor_rect.width() - 14.0).max(220.0);
     let dd_pos = Pos2::new(card_anchor_rect.left(), card_anchor_rect.bottom() + 4.0);
     let row_count = devices.len().max(1);
-    let row_h = 48.0;
-    let max_visible_h = 4.5 * row_h;
-    let target_h = (row_count as f32 * row_h).min(max_visible_h);
+    let row_h = 48.0_f32;
+    let row_gap = 4.0_f32;
+    let total_content_h =
+        row_count as f32 * row_h + row_count.saturating_sub(1) as f32 * row_gap;
+    let max_visible_h = 4.0 * row_h + 4.0 * row_gap + 0.5 * row_h;
+    let screen_avail_h = (body_rect.bottom() - dd_pos.y - 18.0).max(row_h);
+    let target_h = total_content_h.min(max_visible_h).min(screen_avail_h);
+    let needs_scroll = total_content_h > target_h + 0.5;
+    let scroll_gutter_w = if needs_scroll { 14.0 } else { 0.0 };
+    let row_w = (inner_w - scroll_gutter_w).max(180.0);
 
     let area_resp = egui::Area::new(Id::unique("nb_device_dropdown_area"))
         .order(egui::Order::Foreground)
@@ -90,21 +159,27 @@ pub(crate) fn render_device_dropdown_overlay(
                         .max_height(target_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.set_min_width(inner_w);
-                            ui.set_max_width(inner_w);
+                            ui.set_min_width(row_w);
+                            ui.set_max_width(row_w);
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            for (idx, dev) in devices.iter().enumerate() {
+                            for (idx, item) in devices.iter().enumerate() {
+                                let dev = &item.info;
                                 let is_active =
                                     connected_now && Some(&dev.device_id) == active_id.as_ref();
                                 let is_selected_saved = !connected_now
+                                    && !item.is_ephemeral
                                     && (Some(&dev.device_id) == selected_id.as_ref()
-                                        || (selected_id.is_none() && idx == 0));
-                                let is_editing =
-                                    editing_id.as_deref() == Some(dev.device_id.as_str());
+                                        || (selected_id.is_none()
+                                            && devices
+                                                .iter()
+                                                .position(|d| !d.is_ephemeral)
+                                                == Some(idx)));
+                                let is_editing = !item.is_ephemeral
+                                    && editing_id.as_deref() == Some(dev.device_id.as_str());
                                 let show_check = is_active || is_selected_saved;
 
                                 let (row_outer_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(inner_w, 48.0),
+                                    Vec2::new(row_w, row_h),
                                     Sense::hover(),
                                 );
                                 let pointer_over_row = is_editing
@@ -112,6 +187,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                         .ctx()
                                         .pointer_hover_pos()
                                         .is_some_and(|p| row_outer_rect.contains(p));
+                                let show_actions = !item.is_ephemeral && pointer_over_row;
 
                                 let (row_bg, row_border) = if is_active {
                                     (pal.accent_card_bg, pal.accent_border)
@@ -138,6 +214,8 @@ pub(crate) fn render_device_dropdown_overlay(
                                     } else {
                                         pal.led_green
                                     }
+                                } else if item.is_ephemeral {
+                                    pal.led_green
                                 } else {
                                     pal.red_disconnect
                                 };
@@ -179,7 +257,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                     Pos2::new(dl_r.left() - 32.0, content_r.center().y - 14.0),
                                     Vec2::splat(28.0),
                                 );
-                                let chk_center_x = if pointer_over_row {
+                                let chk_center_x = if show_actions {
                                     ed_r.left() - 14.0
                                 } else {
                                     content_r.right() - 10.0
@@ -254,7 +332,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                     let text_left = tr_box.right() + 10.0;
                                     let right_limit = if show_check {
                                         chk_center_x - 14.0
-                                    } else if pointer_over_row {
+                                    } else if show_actions {
                                         ed_r.left() - 6.0
                                     } else {
                                         content_r.right() - 4.0
@@ -262,7 +340,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                     let click_rect = Rect::from_min_max(
                                         row_outer_rect.min,
                                         Pos2::new(
-                                            if pointer_over_row {
+                                            if show_actions {
                                                 ed_r.left() - 4.0
                                             } else {
                                                 row_outer_rect.right()
@@ -318,10 +396,16 @@ pub(crate) fn render_device_dropdown_overlay(
                                         } else {
                                             format!("{} ms", latency_now.max(1))
                                         }
+                                    } else if item.is_ephemeral {
+                                        usb_avail_lbl.clone()
                                     } else {
                                         short_disconn.clone()
                                     };
-                                    let sub_txt = format!("ID {} • {}", raw_id, st_part);
+                                    let sub_txt = if item.is_ephemeral && raw_id == USB_EPHEMERAL_DEVICE_ID {
+                                        format!("USB • {}", st_part)
+                                    } else {
+                                        format!("ID {} • {}", raw_id, st_part)
+                                    };
                                     let trunc_sub = truncate_text_to_width(
                                         ui.painter(),
                                         &sub_txt,
@@ -366,7 +450,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                     }
                                 }
 
-                                if pointer_over_row {
+                                if show_actions {
                                     let ed_resp = ui.interact(
                                         ed_r,
                                         Id::unique(("dd_edit", &dev.device_id)),
@@ -468,7 +552,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                 }
 
                                 if idx < devices.len() - 1 {
-                                    ui.add_space(4.0);
+                                    ui.add_space(row_gap);
                                 }
                             }
                         });

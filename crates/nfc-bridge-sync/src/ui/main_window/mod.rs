@@ -239,7 +239,14 @@ pub(crate) fn render_main_viewport(
                         });
                     });
 
-                    render_device_dropdown_overlay(core, ui, &pal, card_anchor_rect, sel_btn_rect);
+                    render_device_dropdown_overlay(
+                        core,
+                        ui,
+                        &pal,
+                        card_anchor_rect,
+                        sel_btn_rect,
+                        body_rect,
+                    );
                     render_body_modals(core, ui, &pal, body_rect);
                 },
             );

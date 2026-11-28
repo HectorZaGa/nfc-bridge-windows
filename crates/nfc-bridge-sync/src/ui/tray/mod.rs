@@ -22,8 +22,48 @@ use egui::{
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+fn build_tray_device_list(g: &SharedUiCore) -> Vec<crate::ipc::TrustedDeviceInfo> {
+    let st = &g.live;
+    let snap = &st.snapshot;
+    let saved_non_usb: Vec<crate::ipc::TrustedDeviceInfo> = snap
+        .trusted_devices
+        .iter()
+        .filter(|d| !d.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb")))
+        .cloned()
+        .collect();
+    let show_usb = snap.usb_connected
+        || snap.usb_cable_present
+        || (st.connected
+            && (st.active_device_id.as_deref()
+                == Some(crate::ipc::USB_EPHEMERAL_DEVICE_ID)
+                || st.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb"))));
+    let mut out = Vec::with_capacity(saved_non_usb.len() + 1);
+    if show_usb {
+        let usb_name = if st.connected && st.transport.as_deref() == Some("usb") {
+            st.device_name.clone()
+        } else {
+            None
+        }
+        .or_else(|| snap.usb_peer_name.clone())
+        .or_else(|| if st.connected { st.device_name.clone() } else { None })
+        .or_else(|| saved_non_usb.first().map(|d| d.device_name.clone()))
+        .unwrap_or_else(|| "Android".to_string());
+        out.push(crate::ipc::TrustedDeviceInfo {
+            device_id: crate::ipc::USB_EPHEMERAL_DEVICE_ID.to_string(),
+            device_name: usb_name,
+            created_unix: 0,
+            mobile_id: snap.usb_peer_mobile_id.clone(),
+            device_os: snap.usb_peer_os.clone().or_else(|| Some("android".to_string())),
+            transport: Some("usb".to_string()),
+            endpoint: Some("USB-AOA".to_string()),
+        });
+    }
+    out.extend(saved_non_usb);
+    out
+}
+
 pub(crate) fn estimate_tray_height(g: &SharedUiCore) -> f32 {
-    let has_multi = g.live.snapshot.trusted_devices.len() > 1;
+    let has_multi = build_tray_device_list(g).len() > 1;
     if let Some((hm, measured)) = g.tray_measured_height {
         if hm == has_multi {
             return measured;
@@ -39,7 +79,7 @@ pub(crate) fn estimate_tray_height(g: &SharedUiCore) -> f32 {
 pub(crate) fn estimate_tray_submenu_size(g: &SharedUiCore, kind: TraySubmenu) -> (f32, f32) {
     match kind {
         TraySubmenu::Devices => {
-            let count = g.live.snapshot.trusted_devices.len().clamp(1, 6) as f32;
+            let count = build_tray_device_list(g).len().clamp(1, 6) as f32;
             (218.0, 15.0 + count * 30.0 + (count - 1.0) * 2.0)
         }
         TraySubmenu::Qr => (154.0, 15.0 + 4.0 * 30.0 + 3.0 * 2.0),
@@ -316,7 +356,7 @@ pub(crate) fn render_tray_viewport(
             )
         };
 
-        let multi = st.snapshot.trusted_devices.len() > 1;
+        let multi = build_tray_device_list(&g).len() > 1;
         let paused_val = st.paused;
         let read_only_val = st.snapshot.read_only_mode;
         let usb_en_val = st.snapshot.usb_enabled;
@@ -881,7 +921,7 @@ pub(crate) fn render_tray_sub_viewport(
             kind,
             g.tray_sub_row_y,
             pal,
-            g.live.snapshot.trusted_devices.clone(),
+            build_tray_device_list(&g),
             g.live.active_device_id.clone(),
             g.live.selected_device_id.clone(),
             qr_opts,

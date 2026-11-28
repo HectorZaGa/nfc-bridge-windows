@@ -111,6 +111,14 @@ pub enum IpcEvent {
         #[serde(default)]
         usb_connected: bool,
         #[serde(default)]
+        usb_cable_present: bool,
+        #[serde(default)]
+        usb_peer_name: Option<String>,
+        #[serde(default)]
+        usb_peer_mobile_id: Option<String>,
+        #[serde(default)]
+        usb_peer_os: Option<String>,
+        #[serde(default)]
         driver_version: Option<String>,
         #[serde(default)]
         driver_build_id: Option<String>,
@@ -181,6 +189,8 @@ pub struct IssuedQrData {
     pub share_link: Option<String>,
 }
 
+pub const USB_EPHEMERAL_DEVICE_ID: &str = "__usb_live__";
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TransportSnapshotData {
     pub pc_name: String,
@@ -202,6 +212,10 @@ pub struct TransportSnapshotData {
     pub usb_enabled: bool,
     pub usb_auto_connect: bool,
     pub usb_connected: bool,
+    pub usb_cable_present: bool,
+    pub usb_peer_name: Option<String>,
+    pub usb_peer_mobile_id: Option<String>,
+    pub usb_peer_os: Option<String>,
     pub driver_version: Option<String>,
     pub driver_build_id: Option<String>,
     pub tcp_ip_override: Option<String>,
@@ -298,6 +312,10 @@ impl Default for TransportSnapshotData {
             usb_enabled: true,
             usb_auto_connect: true,
             usb_connected: false,
+            usb_cable_present: false,
+            usb_peer_name: None,
+            usb_peer_mobile_id: None,
+            usb_peer_os: None,
             driver_version: None,
             driver_build_id: None,
             tcp_ip_override: None,

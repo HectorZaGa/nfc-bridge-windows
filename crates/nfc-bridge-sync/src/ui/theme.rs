@@ -257,20 +257,20 @@ pub fn apply_egui_visuals(ctx: &egui::Context, pal: &ThemePalette) {
     ctx.all_styles_mut(|style| {
         style.visuals = visuals.clone();
         style.spacing.scroll = egui::style::ScrollStyle {
-            floating: true,
-            bar_width: 5.0,
-            handle_min_length: 20.0,
-            bar_inner_margin: 3.0,
+            floating: false,
+            bar_width: 6.0,
+            handle_min_length: 24.0,
+            bar_inner_margin: 4.0,
             bar_outer_margin: 2.0,
-            floating_width: 4.0,
-            floating_allocated_width: 0.0,
-            dormant_background_opacity: 0.0,
-            dormant_handle_opacity: 0.45,
-            active_background_opacity: 0.15,
-            active_handle_opacity: 0.9,
-            interact_background_opacity: 0.25,
+            floating_width: 5.0,
+            floating_allocated_width: 8.0,
+            dormant_background_opacity: 0.25,
+            dormant_handle_opacity: 0.65,
+            active_background_opacity: 0.35,
+            active_handle_opacity: 0.92,
+            interact_background_opacity: 0.45,
             interact_handle_opacity: 1.0,
-            foreground_color: false,
+            foreground_color: true,
             ..Default::default()
         };
     });

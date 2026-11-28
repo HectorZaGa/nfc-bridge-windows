@@ -40,6 +40,7 @@
   "device_id_prefix": "ID {id}",
   "device_paused_short": "Paused",
   "device_disconnected_short": "Disconnected",
+  "device_usb_available": "USB connected",
   "device_dropdown_empty": "No linked devices yet",
   "device_edit_name_title": "Edit profile name",
   "device_save_name_title": "Save name",
