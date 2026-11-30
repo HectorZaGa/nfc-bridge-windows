@@ -1,4 +1,3 @@
-use super::super::brand_svg::{paint_symbol_icon, SymbolIcon};
 use super::super::icons::{cap_center_offset_y, paint_glyph};
 use super::super::theme::ThemePalette;
 use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -142,14 +141,9 @@ struct CenteredIconBtnStyle {
     fg: Color32,
 }
 
-enum CenteredBtnIcon {
-    Glyph(char),
-    Symbol(SymbolIcon),
-}
-
-fn centered_icon_btn_with(
+fn centered_icon_btn(
     ui: &mut egui::Ui,
-    icon: CenteredBtnIcon,
+    ic: char,
     label: &str,
     st: CenteredIconBtnStyle,
 ) -> bool {
@@ -173,20 +167,13 @@ fn centered_icon_btn_with(
         .layout_no_wrap(label.to_string(), font, st.fg);
     let total_w = 22.0 + gal.size().x;
     let x0 = r.center().x - total_w * 0.5;
-    let ic_center = Pos2::new(x0 + 8.0, r.center().y);
-    match icon {
-        CenteredBtnIcon::Glyph(ic) => {
-            paint_glyph(ui.painter(), ic_center, ic, 16.0, st.icon_color);
-        }
-        CenteredBtnIcon::Symbol(sym) => {
-            paint_symbol_icon(
-                ui.painter(),
-                Rect::from_center_size(ic_center, Vec2::splat(16.0)),
-                sym,
-                st.icon_color,
-            );
-        }
-    }
+    paint_glyph(
+        ui.painter(),
+        Pos2::new(x0 + 8.0, r.center().y),
+        ic,
+        16.0,
+        st.icon_color,
+    );
     ui.painter()
         .galley(Pos2::new(x0 + 22.0, r.center().y - dy), gal, st.fg);
     resp.clicked()
@@ -199,9 +186,9 @@ pub(crate) fn secondary_btn(
     label: &str,
 ) -> bool {
     let border = Stroke::new(1.0, pal.outline);
-    centered_icon_btn_with(
+    centered_icon_btn(
         ui,
-        CenteredBtnIcon::Glyph(ic),
+        ic,
         label,
         CenteredIconBtnStyle {
             bg_normal: pal.surface_elevated,
@@ -214,37 +201,15 @@ pub(crate) fn secondary_btn(
     )
 }
 
-pub(crate) fn secondary_btn_symbol(
+pub(crate) fn secondary_btn_accent_icon(
     ui: &mut egui::Ui,
     pal: &ThemePalette,
-    sym: SymbolIcon,
+    ic: char,
     label: &str,
 ) -> bool {
-    let border = Stroke::new(1.0, pal.outline);
-    centered_icon_btn_with(
+    centered_icon_btn(
         ui,
-        CenteredBtnIcon::Symbol(sym),
-        label,
-        CenteredIconBtnStyle {
-            bg_normal: pal.surface_elevated,
-            bg_hover: pal.outline,
-            border_normal: border,
-            border_hover: border,
-            icon_color: pal.on_surface_muted,
-            fg: pal.on_surface,
-        },
-    )
-}
-
-pub(crate) fn secondary_btn_accent_symbol(
-    ui: &mut egui::Ui,
-    pal: &ThemePalette,
-    sym: SymbolIcon,
-    label: &str,
-) -> bool {
-    centered_icon_btn_with(
-        ui,
-        CenteredBtnIcon::Symbol(sym),
+        ic,
         label,
         CenteredIconBtnStyle {
             bg_normal: pal.surface_elevated,

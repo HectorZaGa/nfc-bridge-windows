@@ -8,6 +8,7 @@ pub mod glyph {
     pub const ARROW_BACK: char = '\u{e5c4}';
     pub const BLUETOOTH: char = '\u{e1a7}';
     pub const BLUETOOTH_DISABLED: char = '\u{e1a9}';
+    pub const BUILD: char = '\u{f8cd}';
     pub const CABLE: char = '\u{efe6}';
     pub const CHECK: char = '\u{e5ca}';
     pub const CHEVRON_RIGHT: char = '\u{e5cc}';
@@ -19,7 +20,10 @@ pub mod glyph {
     pub const DELETE: char = '\u{e92e}';
     pub const DOCK_TO_LEFT: char = '\u{f7e5}';
     pub const EDIT: char = '\u{f097}';
+    pub const EDIT_OFF: char = '\u{e950}';
     pub const INFO: char = '\u{e88e}';
+    pub const KEYBOARD_ARROW_DOWN: char = '\u{e313}';
+    pub const KEYBOARD_ARROW_UP: char = '\u{e316}';
     pub const LAN: char = '\u{eb2f}';
     pub const LIGHT_MODE: char = '\u{e518}';
     pub const LINK: char = '\u{e250}';
@@ -32,11 +36,15 @@ pub mod glyph {
     pub const PLAY_ARROW: char = '\u{e037}';
     pub const POWER_SETTINGS_NEW: char = '\u{f8c7}';
     pub const QR_CODE: char = '\u{ef6b}';
+    pub const REFRESH: char = '\u{e5d5}';
     pub const REMOVE: char = '\u{e15b}';
     pub const SETTINGS: char = '\u{e8b8}';
     pub const SMARTPHONE: char = '\u{e7ba}';
     pub const SWAP_HORIZ: char = '\u{e8d4}';
+    pub const SYNC: char = '\u{e627}';
+    pub const SYNC_DISABLED: char = '\u{e628}';
     pub const SYSTEM_UPDATE_ALT: char = '\u{e8d7}';
+    pub const TASK_ALT: char = '\u{e2e6}';
     pub const TUNE: char = '\u{e429}';
     pub const USB: char = '\u{e1e0}';
     pub const USB_OFF: char = '\u{e4fa}';
@@ -154,21 +162,9 @@ pub fn paint_edit_off_glyph(
     center: Pos2,
     size: f32,
     color: Color32,
-    cutout_bg: Color32,
+    _cutout_bg: Color32,
 ) {
-    paint_glyph(painter, center, glyph::EDIT, size, color);
-    let r = size * 0.34;
-    let p0 = Pos2::new(center.x - r, center.y - r);
-    let p1 = Pos2::new(center.x + r, center.y + r);
-    let off = Vec2::new(1.1, -1.1);
-    painter.line_segment(
-        [p0 + off, p1 + off],
-        Stroke::new((size * 0.18).max(2.6), cutout_bg),
-    );
-    painter.line_segment(
-        [p0, p1],
-        Stroke::new((size * 0.095).max(1.45), color),
-    );
+    paint_glyph(painter, center, glyph::EDIT_OFF, size, color);
 }
 
 pub fn font_cap_bounds_y(painter: &egui::Painter, font: &FontId) -> (f32, f32) {
@@ -216,23 +212,12 @@ pub fn paint_two_line_centered(
 }
 
 pub fn paint_chevron_y(painter: &egui::Painter, center: Pos2, up: bool, size: f32, color: Color32) {
-    let dx = size * 0.25;
-    let dy = size * 0.14 * if up { -1.0 } else { 1.0 };
-    let stroke = Stroke::new((size * 0.105).max(1.4), color);
-    painter.line_segment(
-        [
-            Pos2::new(center.x - dx, center.y - dy),
-            Pos2::new(center.x, center.y + dy),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x, center.y + dy),
-            Pos2::new(center.x + dx, center.y - dy),
-        ],
-        stroke,
-    );
+    let ch = if up {
+        glyph::KEYBOARD_ARROW_UP
+    } else {
+        glyph::KEYBOARD_ARROW_DOWN
+    };
+    paint_glyph(painter, center, ch, size, color);
 }
 
 pub fn paint_refresh_spin(
@@ -269,7 +254,7 @@ pub fn paint_refresh_spin(
     ));
 }
 
-use super::brand_svg::{paint_brand_icon, paint_symbol_icon, BrandIcon, SymbolIcon};
+use super::brand_svg::{paint_brand_icon, BrandIcon};
 
 pub fn paint_device_os_icon(painter: &egui::Painter, rect: Rect, os: &str, color: Color32) {
     let icon = match os.trim().to_ascii_lowercase().as_str() {
@@ -312,24 +297,7 @@ pub fn paint_update_down_badge(
     );
 }
 
-fn paint_arc_poly(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    start_rad: f32,
-    sweep_rad: f32,
-    stroke: Stroke,
-) {
-    let steps = 14usize;
-    let mut pts = Vec::with_capacity(steps + 1);
-    for i in 0..=steps {
-        let a = start_rad + sweep_rad * (i as f32 / steps as f32);
-        pts.push(Pos2::new(center.x + a.cos() * radius, center.y + a.sin() * radius));
-    }
-    painter.add(egui::Shape::line(pts, stroke));
-}
-
-/// Dibuja el ícono oficial de Material Symbols para Sync (`sync` / `sync_disabled`).
+/// Dibuja el ícono oficial de Material Symbols (`sync` / `sync_disabled`) desde `material-symbols.ttf`.
 pub fn paint_sync_icon(
     painter: &egui::Painter,
     center: Pos2,
@@ -338,54 +306,25 @@ pub fn paint_sync_icon(
     disabled: bool,
     _cutout_bg: Color32,
 ) {
-    let icon = if disabled {
-        SymbolIcon::SyncDisabled
+    let ch = if disabled {
+        glyph::SYNC_DISABLED
     } else {
-        SymbolIcon::Sync
+        glyph::SYNC
     };
-    paint_symbol_icon(painter, Rect::from_center_size(center, Vec2::splat(size)), icon, color);
+    paint_glyph(painter, center, ch, size, color);
 }
 
-/// Dibuja el ícono oficial de Material Symbols para Refresh (`refresh`).
+/// Dibuja el ícono oficial de Material Symbols (`refresh`) desde `material-symbols.ttf`.
 pub fn paint_refresh_symbol(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-    paint_symbol_icon(
-        painter,
-        Rect::from_center_size(center, Vec2::splat(size)),
-        SymbolIcon::Refresh,
-        color,
-    );
+    paint_glyph(painter, center, glyph::REFRESH, size, color);
 }
 
-/// Dibuja una llave inglesa diagonal limpia para la sección "Otros".
+/// Dibuja el ícono oficial de Material Symbols (`build`) para la sección "Otros".
 pub fn paint_wrench_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-    let d = size * 0.31;
-    let sw = (size * 0.14).max(2.0);
-    let handle_start = Pos2::new(center.x - d, center.y + d);
-    let handle_end = Pos2::new(center.x + d * 0.45, center.y - d * 0.45);
-    painter.line_segment([handle_start, handle_end], Stroke::new(sw, color));
-
-    // Cabeza de llave abierta (dos mordazas en ángulo arriba-derecha)
-    let jaw_c = Pos2::new(center.x + d * 0.68, center.y - d * 0.68);
-    let jaw_r = size * 0.20;
-    let pi = std::f32::consts::PI;
-    paint_arc_poly(
-        painter,
-        jaw_c,
-        jaw_r,
-        pi * 0.08,
-        pi * 1.48,
-        Stroke::new((size * 0.115).max(1.6), color),
-    );
+    paint_glyph(painter, center, glyph::BUILD, size, color);
 }
 
-/// Dibuja un círculo con verificación limpia para la sección "Tareas".
+/// Dibuja el ícono oficial de Material Symbols (`task_alt`) para la sección "Tareas".
 pub fn paint_task_alt_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
-    let r = size * 0.36;
-    let sw = (size * 0.105).max(1.5);
-    painter.circle_stroke(center, r, Stroke::new(sw, color));
-    let p0 = Pos2::new(center.x - r * 0.45, center.y + r * 0.02);
-    let p1 = Pos2::new(center.x - r * 0.08, center.y + r * 0.38);
-    let p2 = Pos2::new(center.x + r * 0.50, center.y - r * 0.32);
-    painter.line_segment([p0, p1], Stroke::new(sw, color));
-    painter.line_segment([p1, p2], Stroke::new(sw, color));
+    paint_glyph(painter, center, glyph::TASK_ALT, size, color);
 }

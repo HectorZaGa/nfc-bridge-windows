@@ -8,10 +8,6 @@ use std::collections::HashMap;
 const ANDROID_SVG: &str = include_str!("../../../../assets/icons/brands/Android_alt.svg");
 const APPLE_SVG: &str = include_str!("../../../../assets/icons/brands/Apple.svg");
 const WINDOWS_SVG: &str = include_str!("../../../../assets/icons/brands/Windows.svg");
-const SYMBOL_SYNC_SVG: &str = include_str!("../../../../assets/icons/symbols/sync.svg");
-const SYMBOL_SYNC_DISABLED_SVG: &str =
-    include_str!("../../../../assets/icons/symbols/sync_disabled.svg");
-const SYMBOL_REFRESH_SVG: &str = include_str!("../../../../assets/icons/symbols/refresh.svg");
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BrandIcon {
@@ -20,62 +16,33 @@ pub enum BrandIcon {
     Windows,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum SymbolIcon {
-    Sync,
-    SyncDisabled,
-    Refresh,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum SvgIconKey {
-    Brand(BrandIcon),
-    Symbol(SymbolIcon),
-}
-
-impl SvgIconKey {
+impl BrandIcon {
     fn svg_source(self) -> &'static str {
         match self {
-            SvgIconKey::Brand(BrandIcon::Android) => ANDROID_SVG,
-            SvgIconKey::Brand(BrandIcon::Apple) => APPLE_SVG,
-            SvgIconKey::Brand(BrandIcon::Windows) => WINDOWS_SVG,
-            SvgIconKey::Symbol(SymbolIcon::Sync) => SYMBOL_SYNC_SVG,
-            SvgIconKey::Symbol(SymbolIcon::SyncDisabled) => SYMBOL_SYNC_DISABLED_SVG,
-            SvgIconKey::Symbol(SymbolIcon::Refresh) => SYMBOL_REFRESH_SVG,
+            BrandIcon::Android => ANDROID_SVG,
+            BrandIcon::Apple => APPLE_SVG,
+            BrandIcon::Windows => WINDOWS_SVG,
         }
     }
 
     fn tex_name(self) -> &'static str {
         match self {
-            SvgIconKey::Brand(BrandIcon::Android) => "nb_brand_android",
-            SvgIconKey::Brand(BrandIcon::Apple) => "nb_brand_apple",
-            SvgIconKey::Brand(BrandIcon::Windows) => "nb_brand_windows",
-            SvgIconKey::Symbol(SymbolIcon::Sync) => "nb_sym_sync",
-            SvgIconKey::Symbol(SymbolIcon::SyncDisabled) => "nb_sym_sync_disabled",
-            SvgIconKey::Symbol(SymbolIcon::Refresh) => "nb_sym_refresh",
+            BrandIcon::Android => "nb_brand_android",
+            BrandIcon::Apple => "nb_brand_apple",
+            BrandIcon::Windows => "nb_brand_windows",
         }
     }
 }
 
 #[derive(Default)]
 struct BrandTextureCache {
-    aspects: HashMap<SvgIconKey, f32>,
-    textures: HashMap<(SvgIconKey, usize, usize), TextureHandle>,
+    aspects: HashMap<BrandIcon, f32>,
+    textures: HashMap<(BrandIcon, usize, usize), TextureHandle>,
 }
 
 /// Pinta un ícono oficial de marca dentro de `rect` manteniendo su relación de aspecto,
 /// rasterizado 1:1 en píxeles físicos exactos con SSAA 8×8 para evitar dientes de sierra.
 pub fn paint_brand_icon(painter: &egui::Painter, rect: Rect, icon: BrandIcon, color: Color32) {
-    paint_svg_key(painter, rect, SvgIconKey::Brand(icon), color);
-}
-
-/// Pinta un ícono vectorial oficial de Material Symbols dentro de `rect` manteniendo su
-/// relación de aspecto y rasterizado con SSAA 8×8 en caché de texturas.
-pub fn paint_symbol_icon(painter: &egui::Painter, rect: Rect, icon: SymbolIcon, color: Color32) {
-    paint_svg_key(painter, rect, SvgIconKey::Symbol(icon), color);
-}
-
-fn paint_svg_key(painter: &egui::Painter, rect: Rect, icon: SvgIconKey, color: Color32) {
     let ctx = painter.ctx().clone();
     let ppp = ctx.pixels_per_point().max(0.5);
 
@@ -106,7 +73,7 @@ fn paint_svg_key(painter: &egui::Painter, rect: Rect, icon: SvgIconKey, color: C
             let img = rasterize_svg_mask_exact(icon.svg_source(), out_w, out_h);
             let name = format!("{}_{}x{}", icon.tex_name(), out_w, out_h);
             let handle = ctx.load_texture(name, img, TextureOptions::LINEAR);
-            if cache.textures.len() > 48 {
+            if cache.textures.len() > 24 {
                 cache.textures.clear();
             }
             cache.textures.insert((icon, out_w, out_h), handle.clone());
@@ -613,16 +580,5 @@ mod tests {
         assert_eq!(img.size, [22, 12]);
         let has_fractional_aa = img.pixels.iter().any(|p| p.a() > 0 && p.a() < 255);
         assert!(has_fractional_aa, "Debe producir cobertura anti-aliasing suave 8x8 en tamaño UI pequeño");
-    }
-
-    #[test]
-    fn test_material_symbols_svgs_rasterize() {
-        for svg in [SYMBOL_SYNC_SVG, SYMBOL_SYNC_DISABLED_SVG, SYMBOL_REFRESH_SVG] {
-            let (img, asp) = rasterize_svg_mask(svg, 48);
-            assert!((asp - 1.0).abs() < 0.05);
-            // El centro del lienzo 24x24 en estos íconos es hueco (transparente) excepto sync_disabled que cruza diagonalmente
-            assert_eq!(alpha_at(&img, 0.02, 0.02), 0);
-            assert!(img.pixels.iter().any(|p| p.a() == 255));
-        }
     }
 }

@@ -1,11 +1,8 @@
-use super::super::super::brand_svg::SymbolIcon;
 use super::super::super::icons::glyph;
 use super::super::super::qr::paint_qr_box;
 use super::super::super::state::{IssuedQrView, SharedUiCore};
 use super::super::super::theme::ThemePalette;
-use super::super::super::widgets::{
-    paint_status_badge, secondary_btn, secondary_btn_symbol, small_ghost_btn,
-};
+use super::super::super::widgets::{paint_status_badge, secondary_btn, small_ghost_btn};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, RichText, Sense, Stroke, Vec2};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -180,7 +177,7 @@ pub(crate) fn render_qr_panel(
     if avail_h > 36.0 {
         ui.add_space(avail_h - 36.0);
     }
-    if secondary_btn_symbol(ui, pal, SymbolIcon::Refresh, &refresh_lbl) {
+    if secondary_btn(ui, pal, glyph::REFRESH, &refresh_lbl) {
         trigger_qr_request(core, ui.ctx(), method);
     }
 }
