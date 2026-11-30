@@ -10,9 +10,7 @@ default = []
 portable = []
 
 [dependencies]
-core-proto = { workspace = true }
 nfc-bridge-sync = { path = "../nfc-bridge-sync" }
-bytes = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

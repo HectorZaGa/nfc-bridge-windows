@@ -37,63 +37,18 @@ pub(crate) fn render_device_dropdown_overlay(
         short_paused,
         usb_avail_lbl,
     ) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         if !g.device_dropdown_open {
             return;
         }
-        let st = &g.live;
-        let snap = &st.snapshot;
-        let saved_non_usb: Vec<TrustedDeviceInfo> = snap
-            .trusted_devices
-            .iter()
-            .filter(|d| !d.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb")))
-            .cloned()
+        let items: Vec<DropdownDeviceItem> = g
+            .visible_device_list()
+            .into_iter()
+            .map(|info| {
+                let is_ephemeral = info.device_id == USB_EPHEMERAL_DEVICE_ID;
+                DropdownDeviceItem { info, is_ephemeral }
+            })
             .collect();
-        let show_usb = snap.usb_connected
-            || snap.usb_cable_present
-            || (st.connected
-                && (st.active_device_id.as_deref() == Some(USB_EPHEMERAL_DEVICE_ID)
-                    || st.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb"))));
-        let mut items: Vec<DropdownDeviceItem> = Vec::with_capacity(saved_non_usb.len() + 1);
-        if show_usb {
-            let usb_name = if st.connected && st.transport.as_deref() == Some("usb") {
-                st.device_name.clone()
-            } else {
-                None
-            }
-            .or_else(|| snap.usb_peer_name.clone())
-            .or_else(|| if st.connected { st.device_name.clone() } else { None })
-            .or_else(|| saved_non_usb.first().map(|d| d.device_name.clone()))
-            .unwrap_or_else(|| g.t("device_android_fallback").to_string());
-            let usb_mid = snap
-                .usb_peer_mobile_id
-                .clone()
-                .or_else(|| if st.connected { st.mobile_id.clone() } else { None })
-                .or_else(|| saved_non_usb.first().and_then(|d| d.mobile_id.clone()));
-            let usb_os = snap
-                .usb_peer_os
-                .clone()
-                .or_else(|| if st.connected { st.device_os.clone() } else { None })
-                .or_else(|| Some("android".to_string()));
-            items.push(DropdownDeviceItem {
-                info: TrustedDeviceInfo {
-                    device_id: USB_EPHEMERAL_DEVICE_ID.to_string(),
-                    device_name: usb_name,
-                    created_unix: 0,
-                    mobile_id: usb_mid,
-                    device_os: usb_os,
-                    transport: Some("usb".to_string()),
-                    endpoint: Some("USB-AOA".to_string()),
-                },
-                is_ephemeral: true,
-            });
-        }
-        for d in saved_non_usb {
-            items.push(DropdownDeviceItem {
-                info: d,
-                is_ephemeral: false,
-            });
-        }
         if items.is_empty() {
             g.device_dropdown_open = false;
             g.editing_device_id = None;
@@ -287,7 +242,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         },
                                     );
-                                    core.lock().unwrap().editing_device_name = editing_name.clone();
+                                    core.lock().unwrap_or_else(|e| e.into_inner()).editing_device_name = editing_name.clone();
 
                                     let save_r = Rect::from_min_size(
                                         Pos2::new(edit_rect.right() + 4.0, edit_y),
@@ -312,7 +267,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                     );
                                     if save_resp.clicked() || enter_pressed {
                                         let clean = editing_name.trim().to_string();
-                                        let mut g = core.lock().unwrap();
+                                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         if !clean.is_empty() {
                                             let id = dev.device_id.clone();
                                             let ipc = g.ipc.clone();
@@ -422,7 +377,7 @@ pub(crate) fn render_device_dropdown_overlay(
 
                                     if row_resp.clicked() {
                                         let id = dev.device_id.clone();
-                                        let mut g = core.lock().unwrap();
+                                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         g.device_dropdown_open = false;
                                         let ipc = g.ipc.clone();
                                         g.rt.spawn(async move {
@@ -482,7 +437,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                         },
                                     );
                                     if ed_resp.clicked() {
-                                        let mut g = core.lock().unwrap();
+                                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         g.editing_device_id = if is_editing {
                                             None
                                         } else {
@@ -527,7 +482,7 @@ pub(crate) fn render_device_dropdown_overlay(
                                     );
                                     if dl_resp.clicked() {
                                         let id = dev.device_id.clone();
-                                        let mut g = core.lock().unwrap();
+                                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         g.live.snapshot.trusted_devices.retain(|d| d.device_id != id);
                                         if g.live.snapshot.trusted_devices.is_empty() {
                                             g.device_dropdown_open = false;
@@ -565,7 +520,7 @@ pub(crate) fn render_device_dropdown_overlay(
             !area_resp.response.rect.contains(p) && !sel_btn_rect.contains(p)
         });
     if esc_pressed || click_outside {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         g.device_dropdown_open = false;
         g.editing_device_id = None;
     }

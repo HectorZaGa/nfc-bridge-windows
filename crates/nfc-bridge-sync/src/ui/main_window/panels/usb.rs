@@ -25,7 +25,7 @@ pub(crate) fn render_panel_usb(
         usb_enabled,
         toggle_lbl,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let snap = &g.live.snapshot;
         let usb_en = snap.usb_enabled;
         let st_txt = if snap.usb_connected {

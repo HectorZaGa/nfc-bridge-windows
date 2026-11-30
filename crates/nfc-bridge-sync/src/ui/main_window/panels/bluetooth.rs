@@ -27,7 +27,7 @@ pub(crate) fn render_panel_bt(
         toggle_lbl,
         state_lbl,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let snap = &g.live.snapshot;
         let adapter = snap.bt_name.clone().unwrap_or_else(|| {
             if snap.pc_name.is_empty() {

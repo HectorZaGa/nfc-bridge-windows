@@ -29,7 +29,7 @@ pub(crate) fn render_panel_tcp(
         copied_ip,
         copied_port,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let snap = &g.live.snapshot;
         let ip = snap.tcp_ip.clone().unwrap_or_else(|| "127.0.0.1".to_string());
         let now = Instant::now();
@@ -82,13 +82,13 @@ pub(crate) fn render_panel_tcp(
     ui.horizontal(|ui| {
         if info_copy_tile_w(ui, pal, w_left, &ip_lbl, &ip_val, copied_ip) {
             ui.ctx().copy_text(ip_val.clone());
-            core.lock().unwrap().copied_key =
+            core.lock().unwrap_or_else(|e| e.into_inner()).copied_key =
                 Some(("tcp_ip".to_string(), Instant::now() + Duration::from_secs(2)));
         }
         ui.add_space(gap);
         if info_copy_tile_w(ui, pal, w_right, &port_lbl, &port_val, copied_port) {
             ui.ctx().copy_text(port_val.clone());
-            core.lock().unwrap().copied_key = Some((
+            core.lock().unwrap_or_else(|e| e.into_inner()).copied_key = Some((
                 "tcp_port".to_string(),
                 Instant::now() + Duration::from_secs(2),
             ));
@@ -112,7 +112,7 @@ pub(crate) fn render_panel_tcp(
         &state_lbl,
         tcp_enabled,
     ) {
-        core.lock().unwrap().send_ipc(IpcCommand::SetTcpEnabled {
+        core.lock().unwrap_or_else(|e| e.into_inner()).send_ipc(IpcCommand::SetTcpEnabled {
             enabled: !tcp_enabled,
         });
     }

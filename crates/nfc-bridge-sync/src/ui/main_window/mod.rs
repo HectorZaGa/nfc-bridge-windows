@@ -23,11 +23,11 @@ pub(crate) fn render_main_viewport(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
 ) {
-    let pal = { core.lock().unwrap().palette() };
+    let pal = { core.lock().unwrap_or_else(|e| e.into_inner()).palette() };
 
     // Auto-renovar QR consumido tras vinculación exitosa y sincronizar enlace live de Relay (90 s)
     let (consumed_qr_method, need_relay_refresh) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let mut refresh_qr_method: Option<String> = None;
         if let Some((seq, ref tok)) = g.live.last_consumed_pairing.clone() {
             if seq > g.last_handled_consumed_seq {
@@ -80,7 +80,7 @@ pub(crate) fn render_main_viewport(
             );
 
             let (app_title_text, pc_name, ver_text, has_update, active_panel, qr_method) = {
-                let g = core.lock().unwrap();
+                let g = core.lock().unwrap_or_else(|e| e.into_inner());
                 let title = g.app_display_name();
                 let pc = if g.live.snapshot.pc_name.is_empty() {
                     g.t("pc_windows_default").to_string()
@@ -172,13 +172,13 @@ pub(crate) fn render_main_viewport(
             paint_chrome_btn(ui.painter(), close_rect, &close_resp, glyph::CLOSE, true, &pal);
 
             if opt_resp.clicked() {
-                core.lock().unwrap().open_options(None);
+                core.lock().unwrap_or_else(|e| e.into_inner()).open_options(None);
             }
             if min_resp.clicked() {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
             if close_resp.clicked() {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.main_visible = false;
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             }

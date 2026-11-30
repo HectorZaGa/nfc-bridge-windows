@@ -10,9 +10,11 @@ High-performance Windows companion client, synchronization daemon, and diagnosti
 
 This workspace contains three primary crates:
 
-- **`crates/core-proto`**: Shared Bridge APDU Protocol (BAP) implementation, binary framing, checksum verification, and pairing handshakes.
-- **`crates/nfc-bridge-sync`**: Lightweight companion app and System Tray background daemon. Integrates the Google Stitch UI design, manages connections (USB ADB tunnel, Local Network TCP, Bluetooth, Wi-Fi Direct), and automatically checks for and downloads the latest driver from [nfc-bridge-driver](https://github.com/HectorZaGa/nfc-bridge-driver).
+- **`crates/nfc-bridge-sync`**: Lightweight companion app and System Tray background daemon. Integrates the native desktop UI, manages connections (`USB-AOA`, Local Network TCP, Bluetooth, Wi-Fi Direct, Cloud Relay) via Named Pipe IPC with [`nfc-bridge-driver`](https://github.com/HectorZaGa/nfc-bridge-driver), and automatically checks for and downloads updates.
 - **`crates/nfc-bridge-tools`**: Professional diagnostic and analysis suite for deep APDU inspection, PC/SC sniffing, tag dumping, and emulation.
+- **`crates/nfc-bridge-installer`**: Standalone Windows installer and uninstaller payload builder for `sync`, `tools`, and `driver` packages.
+
+The binary BAP wire protocol and transport stack live exclusively in [`nfc-bridge-driver`](https://github.com/HectorZaGa/nfc-bridge-driver).
 
 ## Requirements
 

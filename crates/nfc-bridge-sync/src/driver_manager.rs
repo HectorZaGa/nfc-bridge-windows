@@ -172,18 +172,4 @@ impl DriverManager {
         info!("Descarga completada: {:?}", target_path);
         Ok(target_path)
     }
-
-    pub fn install_driver_service_elevated(&self, driver_exe: &Path) -> std::io::Result<bool> {
-        let escaped_exe = driver_exe.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "$p = Start-Process -FilePath '{}' -ArgumentList '--install-service' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-            escaped_exe
-        );
-
-        let status = hidden_command("powershell.exe")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
-            .status()?;
-
-        Ok(status.success())
-    }
 }

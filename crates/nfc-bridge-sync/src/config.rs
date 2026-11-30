@@ -7,6 +7,19 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tracing::info;
 
+pub const DEFAULT_RELAY_URL: &str = match option_env!("NFC_BRIDGE_RELAY_URL") {
+    Some(url) if !url.is_empty() => url,
+    _ => "https://nfc-bridge.hectorzaga96.workers.dev",
+};
+
+pub fn default_relay_url() -> String {
+    std::env::var("NFC_BRIDGE_RELAY_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_RELAY_URL.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub is_portable: bool,
@@ -20,7 +33,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let (is_portable, data_dir) = resolve_data_directory();
-        let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Master PC Race".to_string());
+        let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "NFC Bridge PC".to_string());
 
         Self {
             is_portable,

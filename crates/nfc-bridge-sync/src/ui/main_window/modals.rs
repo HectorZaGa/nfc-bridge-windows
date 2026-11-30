@@ -37,7 +37,7 @@ pub(crate) fn render_body_modals(
     }
 
     let modal = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let app_name = g.app_display_name();
         if let Some(ref sw) = g.live.pending_mobile_switch {
             let tr_lbl = match sw.transport.as_str() {
@@ -134,7 +134,7 @@ pub(crate) fn render_body_modals(
                                 ui.add_space(16.0);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if small_accent_btn(ui, pal, &accept, 120.0, 32.0) {
-                                        let g = core.lock().unwrap();
+                                        let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         let ipc = g.ipc.clone();
                                         let rid = req_id.clone();
                                         g.rt.spawn(async move {
@@ -149,7 +149,7 @@ pub(crate) fn render_body_modals(
                                     }
                                     ui.add_space(8.0);
                                     if small_secondary_btn(ui, pal, &reject, 96.0, 32.0) {
-                                        let g = core.lock().unwrap();
+                                        let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         let ipc = g.ipc.clone();
                                         let rid = req_id.clone();
                                         g.rt.spawn(async move {
@@ -188,7 +188,7 @@ pub(crate) fn render_body_modals(
                                 ui.add_space(16.0);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if small_danger_btn(ui, pal, &delete, 118.0, 32.0) {
-                                        let g = core.lock().unwrap();
+                                        let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         let ipc = g.ipc.clone();
                                         g.rt.spawn(async move {
                                             ipc.clear_invalid_pairing_notice().await;
@@ -204,7 +204,7 @@ pub(crate) fn render_body_modals(
                                     }
                                     ui.add_space(8.0);
                                     if small_secondary_btn(ui, pal, &keep, 96.0, 32.0) {
-                                        let g = core.lock().unwrap();
+                                        let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         let ipc = g.ipc.clone();
                                         g.rt.spawn(async move {
                                             ipc.clear_invalid_pairing_notice().await;
@@ -239,7 +239,7 @@ pub(crate) fn render_body_modals(
                                 ui.add_space(16.0);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if small_accent_btn(ui, pal, &now_lbl, 118.0, 32.0) {
-                                        let g = core.lock().unwrap();
+                                        let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         let upd = g.updater.clone();
                                         g.rt.spawn(async move {
                                             let _ = upd.restart_running_app().await;
@@ -247,7 +247,7 @@ pub(crate) fn render_body_modals(
                                     }
                                     ui.add_space(8.0);
                                     if small_secondary_btn(ui, pal, &later, 96.0, 32.0) {
-                                        core.lock().unwrap().restart_dismissed = true;
+                                        core.lock().unwrap_or_else(|e| e.into_inner()).restart_dismissed = true;
                                     }
                                 });
                             }

@@ -4,29 +4,21 @@
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 use std::sync::Arc;
 
-#[allow(dead_code)]
 pub mod glyph {
-    pub const ANDROID: char = '\u{e859}';
     pub const ARROW_BACK: char = '\u{e5c4}';
     pub const BLUETOOTH: char = '\u{e1a7}';
     pub const BLUETOOTH_DISABLED: char = '\u{e1a9}';
-    pub const BLUETOOTH_SEARCHING: char = '\u{e60f}';
     pub const CABLE: char = '\u{efe6}';
-    pub const CELL_TOWER: char = '\u{ebba}';
     pub const CHECK: char = '\u{e5ca}';
     pub const CHEVRON_RIGHT: char = '\u{e5cc}';
     pub const CLOSE: char = '\u{e5cd}';
     pub const COLORIZE: char = '\u{e3b8}';
-    pub const CONTACTLESS: char = '\u{ea71}';
     pub const CONTENT_COPY: char = '\u{e14d}';
     pub const CONTRAST: char = '\u{eb37}';
     pub const DARK_MODE: char = '\u{e51c}';
     pub const DELETE: char = '\u{e92e}';
-    pub const DESKTOP_WINDOWS: char = '\u{e30c}';
     pub const DOCK_TO_LEFT: char = '\u{f7e5}';
     pub const EDIT: char = '\u{f097}';
-    pub const EXPAND_MORE: char = '\u{e5cf}';
-    pub const HUB: char = '\u{e9f4}';
     pub const INFO: char = '\u{e88e}';
     pub const LAN: char = '\u{eb2f}';
     pub const LIGHT_MODE: char = '\u{e518}';
@@ -36,16 +28,12 @@ pub mod glyph {
     pub const OPEN_IN_NEW: char = '\u{e89e}';
     pub const PALETTE: char = '\u{e40a}';
     pub const PAUSE: char = '\u{e034}';
-    pub const PHONE_IPHONE: char = '\u{f2da}';
-    pub const PHONELINK: char = '\u{e326}';
     pub const PHONELINK_OFF: char = '\u{f7a5}';
     pub const PLAY_ARROW: char = '\u{e037}';
     pub const POWER_SETTINGS_NEW: char = '\u{f8c7}';
     pub const QR_CODE: char = '\u{ef6b}';
     pub const REFRESH: char = '\u{e5d5}';
     pub const REMOVE: char = '\u{e15b}';
-    pub const RESTART_ALT: char = '\u{f053}';
-    pub const ROUTER: char = '\u{e328}';
     pub const SETTINGS: char = '\u{e8b8}';
     pub const SMARTPHONE: char = '\u{e7ba}';
     pub const SWAP_HORIZ: char = '\u{e8d4}';

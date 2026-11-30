@@ -38,7 +38,7 @@ pub(crate) fn render_opt_updates(
         start_drv_lbl,
         default_app_name,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let u = g.updates.clone();
         let is_chk = u.app_status == "checking" || u.driver_status == "checking";
         let spin_on = is_chk || g.upd_spin_until.is_some_and(|t| Instant::now() < t);
@@ -111,7 +111,7 @@ pub(crate) fn render_opt_updates(
             );
         }
         if resp.clicked() && !spin_active {
-            let mut g = core.lock().unwrap();
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.upd_spin_until = Some(Instant::now() + Duration::from_millis(650));
             if g.updates.app_status != "downloading" && g.updates.app_status != "installed_restart" {
                 g.updates.app_status = "checking".to_string();
@@ -181,7 +181,7 @@ pub(crate) fn render_opt_updates(
                 ) {
                     let next = !auto_app;
                     let trigger = {
-                        let mut g = core.lock().unwrap();
+                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                         g.live.ui_settings.auto_update_app = next;
                         g.persist_ui_settings();
                         if next && upd.app_status == "available" {
@@ -222,7 +222,7 @@ pub(crate) fn render_opt_updates(
                     &dl_lbl
                 };
                 if small_accent_btn(ui, pal, lbl, 136.0, 28.0) && upd.app_status != "downloading" {
-                    let g = core.lock().unwrap();
+                    let g = core.lock().unwrap_or_else(|e| e.into_inner());
                     let u_bg = g.updater.clone();
                     let is_res = upd.app_status == "installed_restart" || upd.pending_restart;
                     g.rt.spawn(async move {
@@ -266,7 +266,7 @@ pub(crate) fn render_opt_updates(
                 ) {
                     let next = !auto_drv;
                     let trigger = {
-                        let mut g = core.lock().unwrap();
+                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                         g.live.ui_settings.auto_update_driver = next;
                         g.persist_ui_settings();
                         if next && driver_installed && upd.driver_status == "available" {
@@ -332,7 +332,7 @@ pub(crate) fn render_opt_updates(
                                 &dl_lbl
                             };
                             if small_accent_btn(ui, pal, lbl, 136.0, 28.0) {
-                                let g = core.lock().unwrap();
+                                let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                 let u_bg = g.updater.clone();
                                 g.rt.spawn(async move {
                                     let _ = u_bg.install_or_update_driver(true).await;

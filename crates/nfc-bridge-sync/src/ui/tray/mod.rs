@@ -22,48 +22,8 @@ use egui::{
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-fn build_tray_device_list(g: &SharedUiCore) -> Vec<crate::ipc::TrustedDeviceInfo> {
-    let st = &g.live;
-    let snap = &st.snapshot;
-    let saved_non_usb: Vec<crate::ipc::TrustedDeviceInfo> = snap
-        .trusted_devices
-        .iter()
-        .filter(|d| !d.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb")))
-        .cloned()
-        .collect();
-    let show_usb = snap.usb_connected
-        || snap.usb_cable_present
-        || (st.connected
-            && (st.active_device_id.as_deref()
-                == Some(crate::ipc::USB_EPHEMERAL_DEVICE_ID)
-                || st.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb"))));
-    let mut out = Vec::with_capacity(saved_non_usb.len() + 1);
-    if show_usb {
-        let usb_name = if st.connected && st.transport.as_deref() == Some("usb") {
-            st.device_name.clone()
-        } else {
-            None
-        }
-        .or_else(|| snap.usb_peer_name.clone())
-        .or_else(|| if st.connected { st.device_name.clone() } else { None })
-        .or_else(|| saved_non_usb.first().map(|d| d.device_name.clone()))
-        .unwrap_or_else(|| "Android".to_string());
-        out.push(crate::ipc::TrustedDeviceInfo {
-            device_id: crate::ipc::USB_EPHEMERAL_DEVICE_ID.to_string(),
-            device_name: usb_name,
-            created_unix: 0,
-            mobile_id: snap.usb_peer_mobile_id.clone(),
-            device_os: snap.usb_peer_os.clone().or_else(|| Some("android".to_string())),
-            transport: Some("usb".to_string()),
-            endpoint: Some("USB-AOA".to_string()),
-        });
-    }
-    out.extend(saved_non_usb);
-    out
-}
-
 pub(crate) fn estimate_tray_height(g: &SharedUiCore) -> f32 {
-    let has_multi = build_tray_device_list(g).len() > 1;
+    let has_multi = g.visible_device_list().len() > 1;
     if let Some((hm, measured)) = g.tray_measured_height {
         if hm == has_multi {
             return measured;
@@ -79,7 +39,7 @@ pub(crate) fn estimate_tray_height(g: &SharedUiCore) -> f32 {
 pub(crate) fn estimate_tray_submenu_size(g: &SharedUiCore, kind: TraySubmenu) -> (f32, f32) {
     match kind {
         TraySubmenu::Devices => {
-            let count = build_tray_device_list(g).len().clamp(1, 6) as f32;
+            let count = g.visible_device_list().len().clamp(1, 6) as f32;
             (218.0, 15.0 + count * 30.0 + (count - 1.0) * 2.0)
         }
         TraySubmenu::Qr => (154.0, 15.0 + 4.0 * 30.0 + 3.0 * 2.0),
@@ -87,7 +47,7 @@ pub(crate) fn estimate_tray_submenu_size(g: &SharedUiCore, kind: TraySubmenu) ->
 }
 
 fn close_tray_and_sub(core: &Arc<Mutex<SharedUiCore>>, tray_title: &str, tray_sub_title: &str) {
-    let mut g = core.lock().unwrap();
+    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
     g.tray_open = false;
     g.tray_paint_stage = 0;
     g.tray_submenu = None;
@@ -117,7 +77,7 @@ fn activate_submenu(
     let mut cloak_first = false;
     let mut sub_dims = (212.0, 140.0);
     {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         g.tray_sub_hover_miss_since = None;
         g.tray_sub_switch_pending = None;
         let same = g.tray_submenu == Some(kind) && (g.tray_sub_row_y - row_top).abs() < 1.5;
@@ -145,7 +105,7 @@ fn activate_submenu(
                 ppp,
                 cloak_first,
             ) {
-                core.lock().unwrap().tray_sub_pos = Some(Pos2::new(lx, ly));
+                core.lock().unwrap_or_else(|e| e.into_inner()).tray_sub_pos = Some(Pos2::new(lx, ly));
             }
         }
         ctx.request_repaint_of(egui::ViewportId::from_hash_of("nb_tray_sub_viewport"));
@@ -163,7 +123,7 @@ pub(crate) fn render_tray_viewport(
     let close_req = ctx.input(|i| i.viewport().close_requested());
     let mut closing_now = false;
     let (stage_was, sub_active_kind, cursor_in_sub_now) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         if !g.tray_open || g.should_quit {
             drop(g);
             close_tray_and_sub(core, tray_title, tray_sub_title);
@@ -254,7 +214,7 @@ pub(crate) fn render_tray_viewport(
         disc_lbl,
         exit_lbl,
     ) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let pal = g.palette();
         let dwm_key = (pal.is_dark, pal.outline);
         if g.last_dwm_tray_key != Some(dwm_key) {
@@ -356,7 +316,7 @@ pub(crate) fn render_tray_viewport(
             )
         };
 
-        let multi = build_tray_device_list(&g).len() > 1;
+        let multi = g.visible_device_list().len() > 1;
         let paused_val = st.paused;
         let read_only_val = st.snapshot.read_only_mode;
         let usb_en_val = st.snapshot.usb_enabled;
@@ -522,7 +482,7 @@ pub(crate) fn render_tray_viewport(
                 }
                 if open_r.clicked {
                     close_tray_and_sub(core, tray_title, tray_sub_title);
-                    let mut g = core.lock().unwrap();
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                     g.main_visible = true;
                     g.main_want_focus = true;
                     let mt = g.app_title.clone();
@@ -631,7 +591,7 @@ pub(crate) fn render_tray_viewport(
                     hovered_other_item = true;
                 }
                 if ro_r.clicked {
-                    core.lock().unwrap().send_ipc(IpcCommand::SetReadOnly {
+                    core.lock().unwrap_or_else(|e| e.into_inner()).send_ipc(IpcCommand::SetReadOnly {
                         enabled: !read_only_on,
                     });
                 }
@@ -657,7 +617,7 @@ pub(crate) fn render_tray_viewport(
                     hovered_other_item = true;
                 }
                 if usb_en_r.clicked {
-                    core.lock().unwrap().send_ipc(IpcCommand::SetUsbEnabled {
+                    core.lock().unwrap_or_else(|e| e.into_inner()).send_ipc(IpcCommand::SetUsbEnabled {
                         enabled: !usb_en,
                     });
                 }
@@ -683,7 +643,7 @@ pub(crate) fn render_tray_viewport(
                     hovered_other_item = true;
                 }
                 if usb_r.clicked {
-                    core.lock().unwrap().send_ipc(IpcCommand::SetUsbPriority {
+                    core.lock().unwrap_or_else(|e| e.into_inner()).send_ipc(IpcCommand::SetUsbPriority {
                         enabled: !usb_prio,
                     });
                 }
@@ -707,7 +667,7 @@ pub(crate) fn render_tray_viewport(
                 }
                 if opt_r.clicked {
                     close_tray_and_sub(core, tray_title, tray_sub_title);
-                    core.lock().unwrap().open_options(None);
+                    core.lock().unwrap_or_else(|e| e.into_inner()).open_options(None);
                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                 }
 
@@ -732,7 +692,7 @@ pub(crate) fn render_tray_viewport(
                     hovered_other_item = true;
                 }
                 if disc_r.clicked && connected {
-                    core.lock().unwrap().send_ipc(IpcCommand::DisconnectDevice);
+                    core.lock().unwrap_or_else(|e| e.into_inner()).send_ipc(IpcCommand::DisconnectDevice);
                 }
 
                 let exit_r = tray_menu_item(
@@ -752,7 +712,7 @@ pub(crate) fn render_tray_viewport(
                 }
                 if exit_r.clicked {
                     close_tray_and_sub(core, tray_title, tray_sub_title);
-                    let mut g = core.lock().unwrap();
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                     g.options_open = false;
                     g.should_quit = true;
                     drop(g);
@@ -774,7 +734,7 @@ pub(crate) fn render_tray_viewport(
                     .unwrap_or(0.0)
             });
             if measured_h > 100.0 && (cur_h - measured_h).abs() > 1.0 {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 if g.tray_measured_height
                     .is_none_or(|(hm, h)| hm != has_multi_devs || (h - measured_h).abs() > 1.0)
                 {
@@ -795,7 +755,7 @@ pub(crate) fn render_tray_viewport(
                 }
             }
             if stage_was == 1 {
-                core.lock().unwrap().tray_paint_stage = 2;
+                core.lock().unwrap_or_else(|e| e.into_inner()).tray_paint_stage = 2;
                 ctx.request_repaint();
             }
         });
@@ -808,7 +768,7 @@ pub(crate) fn render_tray_viewport(
             activate_submenu(core, &ctx, tray_title, tray_sub_title, kind, row_top);
         } else {
             let switch_ready = {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.tray_sub_hover_miss_since = None;
                 match g.tray_sub_switch_pending {
                     Some((k, since)) if k == kind => since.elapsed() >= Duration::from_millis(85),
@@ -824,12 +784,12 @@ pub(crate) fn render_tray_viewport(
         }
     } else if sub_active_kind.is_some() {
         let should_hide_sub = if cursor_in_sub_now {
-            let mut g = core.lock().unwrap();
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tray_sub_hover_miss_since = None;
             g.tray_sub_switch_pending = None;
             false
         } else if hovered_other_item {
-            let mut g = core.lock().unwrap();
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tray_sub_switch_pending = None;
             match g.tray_sub_hover_miss_since {
                 Some(since) => since.elapsed() >= Duration::from_millis(120),
@@ -843,7 +803,7 @@ pub(crate) fn render_tray_viewport(
         };
         if should_hide_sub {
             {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.tray_submenu = None;
                 g.tray_sub_paint_stage = 0;
                 g.tray_sub_hover_miss_since = None;
@@ -863,7 +823,7 @@ pub(crate) fn render_tray_sub_viewport(
 ) {
     let ctx = ui.ctx().clone();
     let (stage_was, sub_kind, row_y, pal, devices, active_id, selected_id, qr_opts) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let Some(kind) = g.tray_submenu else {
             drop(g);
             #[cfg(windows)]
@@ -921,7 +881,7 @@ pub(crate) fn render_tray_sub_viewport(
             kind,
             g.tray_sub_row_y,
             pal,
-            build_tray_device_list(&g),
+            g.visible_device_list(),
             g.live.active_device_id.clone(),
             g.live.selected_device_id.clone(),
             qr_opts,
@@ -1009,7 +969,7 @@ pub(crate) fn render_tray_sub_viewport(
                             if resp.clicked() {
                                 let id = dev.device_id.clone();
                                 close_tray_and_sub(core, tray_title, tray_sub_title);
-                                let g = core.lock().unwrap();
+                                let g = core.lock().unwrap_or_else(|e| e.into_inner());
                                 let ipc = g.ipc.clone();
                                 g.rt.spawn(async move {
                                     ipc.select_saved_profile(&id).await;
@@ -1060,7 +1020,7 @@ pub(crate) fn render_tray_sub_viewport(
                             );
                             if resp.clicked() {
                                 close_tray_and_sub(core, tray_title, tray_sub_title);
-                                let mut g = core.lock().unwrap();
+                                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                 g.main_visible = true;
                                 g.main_want_focus = true;
                                 g.active_panel = method_key.to_string();
@@ -1104,7 +1064,7 @@ pub(crate) fn render_tray_sub_viewport(
                         ppp,
                         false,
                     ) {
-                        core.lock().unwrap().tray_sub_pos = Some(Pos2::new(lx, ly));
+                        core.lock().unwrap_or_else(|e| e.into_inner()).tray_sub_pos = Some(Pos2::new(lx, ly));
                     }
                 }
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
@@ -1112,7 +1072,7 @@ pub(crate) fn render_tray_sub_viewport(
                 )));
             }
             if stage_was == 1 {
-                core.lock().unwrap().tray_sub_paint_stage = 2;
+                core.lock().unwrap_or_else(|e| e.into_inner()).tray_sub_paint_stage = 2;
                 ctx.request_repaint();
             }
         });

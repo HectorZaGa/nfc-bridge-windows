@@ -42,6 +42,7 @@ use tray::{
 };
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_desktop_ui(
     product_slug: &str,
     app_title: &str,
@@ -180,8 +181,6 @@ pub fn run_desktop_ui(
     };
     native_options.glow_options.vsync = false;
 
-    let tray_events: Arc<Mutex<Vec<TrayIconEvent>>> = Arc::new(Mutex::new(Vec::new()));
-
     let title_owned = app_title.to_string();
     let title_for_ev = title_owned.clone();
     eframe::run_native(
@@ -191,7 +190,7 @@ pub fn run_desktop_ui(
             setup_fonts(&cc.egui_ctx);
             apply_egui_visuals(&cc.egui_ctx, &init_pal);
             {
-                core.lock().unwrap().last_visuals_pal = Some(init_pal);
+                core.lock().unwrap_or_else(|e| e.into_inner()).last_visuals_pal = Some(init_pal);
             }
 
             let ctx_tray = cc.egui_ctx.clone();
@@ -210,7 +209,7 @@ pub fn run_desktop_ui(
                     match button {
                         MouseButton::Left => {
                             {
-                                let mut g = core_tray_ev.lock().unwrap();
+                                let mut g = core_tray_ev.lock().unwrap_or_else(|e| e.into_inner());
                                 g.tray_open = false;
                                 g.tray_paint_stage = 0;
                                 g.tray_submenu = None;
@@ -232,7 +231,7 @@ pub fn run_desktop_ui(
                             let mut opened = false;
                             let mut closed = false;
                             {
-                                let mut g = core_tray_ev.lock().unwrap();
+                                let mut g = core_tray_ev.lock().unwrap_or_else(|e| e.into_inner());
                                 if g.tray_open {
                                     g.tray_open = false;
                                     g.tray_paint_stage = 0;
@@ -307,7 +306,6 @@ pub fn run_desktop_ui(
             Ok(Box::new(NfcBridgeEguiApp {
                 core,
                 _tray: tray_handle,
-                tray_events,
                 last_tray_tooltip: String::new(),
             }))
         }),
@@ -347,7 +345,7 @@ fn spawn_state_sync_loop(
             }
 
             let (opt_open, tray_open) = {
-                let mut guard = core_bg.lock().unwrap();
+                let mut guard = core_bg.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Instant::now();
                 let keep_ui_settings = guard
                     .ui_settings_dirty_until
@@ -427,7 +425,6 @@ pub(crate) fn repaint_active_from_guard(ctx: &egui::Context, g: &SharedUiCore) {
 struct NfcBridgeEguiApp {
     core: Arc<Mutex<SharedUiCore>>,
     _tray: Option<TrayIcon>,
-    tray_events: Arc<Mutex<Vec<TrayIconEvent>>>,
     last_tray_tooltip: String,
 }
 
@@ -437,7 +434,7 @@ impl NfcBridgeEguiApp {
             return;
         };
         let next_tip = {
-            let g = self.core.lock().unwrap();
+            let g = self.core.lock().unwrap_or_else(|e| e.into_inner());
             let st = &g.live;
             if !st.driver_online {
                 format!("{} — {}", g.app_display_name(), g.t("device_driver_stopped"))
@@ -468,7 +465,7 @@ impl NfcBridgeEguiApp {
 
 impl eframe::App for NfcBridgeEguiApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        let g = self.core.lock().unwrap();
+        let g = self.core.lock().unwrap_or_else(|e| e.into_inner());
         g.last_visuals_pal
             .unwrap_or_else(|| g.palette())
             .surface
@@ -476,11 +473,10 @@ impl eframe::App for NfcBridgeEguiApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let _ = &self.tray_events;
         self.sync_tray_tooltip();
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            let mut g = self.core.lock().unwrap();
+            let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
             if !g.should_quit {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
                 ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -508,7 +504,7 @@ impl eframe::App for NfcBridgeEguiApp {
             needs_dwm_main,
             needs_visuals,
         ) = {
-            let mut g = self.core.lock().unwrap();
+            let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
             if g.should_quit {
                 g.tray_open = false;
                 g.tray_paint_stage = 0;
@@ -588,7 +584,7 @@ impl eframe::App for NfcBridgeEguiApp {
         }
 
         if !options_open || !tray_open {
-            let mut g = self.core.lock().unwrap();
+            let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
             if !options_open {
                 g.last_dwm_opts_key = None;
                 g.options_paint_stage = 0;
@@ -634,7 +630,7 @@ impl eframe::App for NfcBridgeEguiApp {
                 } else {
                     Pos2::new(240.0, 140.0)
                 };
-                self.core.lock().unwrap().options_target_pos = Some(tp);
+                self.core.lock().unwrap_or_else(|e| e.into_inner()).options_target_pos = Some(tp);
                 options_target_pos = Some(tp);
             }
             if options_paint_stage == 1 {

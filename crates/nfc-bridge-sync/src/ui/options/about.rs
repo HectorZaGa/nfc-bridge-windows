@@ -22,7 +22,7 @@ pub(crate) fn render_opt_about(
         proto_lbl,
         proto_val,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let u = &g.updates;
         let name = g.app_display_name();
         let ver = format!("v{} ({})", g.live.sync_version, g.live.sync_build_id);

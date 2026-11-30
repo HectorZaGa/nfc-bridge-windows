@@ -13,7 +13,7 @@ pub(crate) fn render_hsv_color_popover(
     pal: &ThemePalette,
 ) {
     let (anchor, mut h, mut s, mut v, mut hex_buf, recents, cp_title, cp_reset, cp_good, cp_low, cp_recent, cp_cancel, cp_apply) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         if !g.color_picker_open {
             return;
         }
@@ -253,7 +253,7 @@ pub(crate) fn render_hsv_color_popover(
                         if small_accent_btn(ui, pal, &cp_apply, 96.0, 28.0) {
                             let (ar, ag, ab) = hsv_to_rgb(h, s, v);
                             let final_hex = rgb_to_hex(ar, ag, ab);
-                            let mut g = core.lock().unwrap();
+                            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                             g.recent_accents
                                 .retain(|x| !x.eq_ignore_ascii_case(&final_hex));
                             g.recent_accents.insert(0, final_hex.clone());
@@ -267,13 +267,13 @@ pub(crate) fn render_hsv_color_popover(
                         }
                         ui.add_space(6.0);
                         if small_secondary_btn(ui, pal, &cp_cancel, 78.0, 28.0) {
-                            core.lock().unwrap().color_picker_open = false;
+                            core.lock().unwrap_or_else(|e| e.into_inner()).color_picker_open = false;
                         }
                     });
                 });
         });
 
-    let mut g = core.lock().unwrap();
+    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
     if g.color_picker_open {
         g.hsv_h = h;
         g.hsv_s = s;

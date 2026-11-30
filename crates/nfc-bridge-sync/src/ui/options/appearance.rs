@@ -27,7 +27,7 @@ pub(crate) fn render_opt_appearance(
         custom_hex,
         lang_open,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.t("settings_appearance_header").to_uppercase(),
             g.t("settings_theme_label").to_string(),
@@ -75,7 +75,7 @@ pub(crate) fn render_opt_appearance(
                                     ("light", glyph::LIGHT_MODE, "settings_theme_light"),
                                 ];
                                 for (mode_k, ic, lbl_k) in choices {
-                                    let lbl = { core.lock().unwrap().t(lbl_k).to_string() };
+                                    let lbl = { core.lock().unwrap_or_else(|e| e.into_inner()).t(lbl_k).to_string() };
                                     let active = theme_mode == mode_k;
                                     let fg = if active {
                                         pal.on_accent
@@ -113,7 +113,7 @@ pub(crate) fn render_opt_appearance(
                                         fg,
                                     );
                                     if resp.clicked() {
-                                        let mut g = core.lock().unwrap();
+                                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         g.live.ui_settings.theme_mode = mode_k.to_string();
                                         g.persist_ui_settings();
                                         super::super::repaint_active_from_guard(ui.ctx(), &g);
@@ -138,7 +138,7 @@ pub(crate) fn render_opt_appearance(
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let cur_lbl = {
-                        let g = core.lock().unwrap();
+                        let g = core.lock().unwrap_or_else(|e| e.into_inner());
                         let k = match lang_val.as_str() {
                             "en" => "settings_language_en",
                             "es" => "settings_language_es",
@@ -173,7 +173,7 @@ pub(crate) fn render_opt_appearance(
                         pal.on_surface_muted,
                     );
                     if resp.clicked() {
-                        let mut g = core.lock().unwrap();
+                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                         g.language_dropdown_open = !g.language_dropdown_open;
                     }
                 });
@@ -200,7 +200,7 @@ pub(crate) fn render_opt_appearance(
                                     ("es", "settings_language_es"),
                                 ];
                                 for (lk, tk) in langs {
-                                    let txt = { core.lock().unwrap().t(tk).to_string() };
+                                    let txt = { core.lock().unwrap_or_else(|e| e.into_inner()).t(tk).to_string() };
                                     let is_sel = lang_val == lk;
                                     let (r, resp) = ui
                                         .allocate_exact_size(Vec2::new(158.0, 30.0), Sense::click());
@@ -239,7 +239,7 @@ pub(crate) fn render_opt_appearance(
                                         );
                                     }
                                     if resp.clicked() {
-                                        let mut g = core.lock().unwrap();
+                                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                         g.live.ui_settings.language = lk.to_string();
                                         g.language_dropdown_open = false;
                                         g.persist_ui_settings();
@@ -267,7 +267,7 @@ pub(crate) fn render_opt_appearance(
                     paint_color_hex_chip(ui, pal, Color32::from_rgb(wr, wg, wb), &win_hex);
                 },
             ) {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.live.ui_settings.use_windows_accent =
                     !g.live.ui_settings.use_windows_accent;
                 g.persist_ui_settings();
@@ -335,7 +335,7 @@ pub(crate) fn render_opt_appearance(
                         );
                     }
                     if eye_resp.clicked() {
-                        let mut g = core.lock().unwrap();
+                        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                         let (r, gr, b) = parse_hex_rgb(&g.live.ui_settings.custom_accent_hex);
                         let (h, s, v) = rgb_to_hsv(r, gr, b);
                         g.hsv_h = if h == 0.0 && s == 0.0 { 217.0 } else { h };
@@ -358,7 +358,7 @@ pub(crate) fn render_opt_appearance(
                                 .circle_stroke(cr.center(), 13.5, Stroke::new(2.2, c));
                         }
                         if cresp.clicked() {
-                            let mut g = core.lock().unwrap();
+                            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                             g.live.ui_settings.use_windows_accent = false;
                             g.live.ui_settings.custom_accent_hex = (*hex).to_string();
                             g.persist_ui_settings();

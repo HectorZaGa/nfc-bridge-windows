@@ -47,13 +47,13 @@ mod tests {
         let uri = build_wifi_direct_qr_uri(
             "192.168.137.1",
             45362,
-            "HECTOR MASTER",
-            "DIRECT-NB-HECTOR",
+            "TEST PC",
+            "DIRECT-NB-TEST",
             "Abc123XY",
         );
         assert_eq!(
             uri,
-            "nfcbridge://192.168.137.1:45362?name=HECTOR%20MASTER&transport=wifi_direct&ssid=DIRECT-NB-HECTOR&pass=Abc123XY"
+            "nfcbridge://192.168.137.1:45362?name=TEST%20PC&transport=wifi_direct&ssid=DIRECT-NB-TEST&pass=Abc123XY"
         );
     }
 }

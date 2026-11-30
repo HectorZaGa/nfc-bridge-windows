@@ -119,12 +119,11 @@ pub fn run_desktop_app(spec: DesktopLaunchSpec, config: AppConfig) -> Result<()>
     let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "--background");
     let initial_visible = force_open_ui || !start_minimized;
 
-    if spec.product_slug == "sync" {
-        if config.autostart_with_windows
-            && !crate::platform::is_windows_autostart_enabled("NfcBridgeSync")
-        {
-            let _ = crate::platform::set_windows_autostart("NfcBridgeSync", true);
-        }
+    if spec.product_slug == "sync"
+        && config.autostart_with_windows
+        && !crate::platform::is_windows_autostart_enabled("NfcBridgeSync")
+    {
+        let _ = crate::platform::set_windows_autostart("NfcBridgeSync", true);
     }
 
     #[cfg(target_os = "windows")]

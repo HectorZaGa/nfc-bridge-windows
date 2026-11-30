@@ -21,6 +21,8 @@ fn default_true() -> bool {
     true
 }
 
+/// Comandos enviados por la UI Windows hacia `nfc-bridge-driver` por Named Pipe.
+/// Debe mantenerse en paridad exacta con `nfc-bridge-driver/src/ipc/events.rs`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "command", content = "params")]
 pub enum IpcCommand {
@@ -49,6 +51,8 @@ pub enum IpcCommand {
     RespondMobileSwitch { request_id: String, accept: bool },
 }
 
+/// Eventos emitidos por `nfc-bridge-driver` por Named Pipe.
+/// Debe mantenerse en paridad exacta con `nfc-bridge-driver/src/ipc/events.rs`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "event", content = "data")]
 pub enum IpcEvent {

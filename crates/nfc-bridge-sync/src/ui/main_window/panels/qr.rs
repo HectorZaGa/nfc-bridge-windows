@@ -26,7 +26,7 @@ pub(crate) fn render_qr_panel(
         refresh_lbl,
         generating_lbl,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let m_lbl = match method {
             "tcp" => g.t("qr_method_tcp"),
             "bluetooth" => g.t("qr_method_bluetooth"),
@@ -53,7 +53,7 @@ pub(crate) fn render_qr_panel(
 
     ui.horizontal(|ui| {
         if small_ghost_btn(ui, pal, glyph::ARROW_BACK, &back_lbl) {
-            let mut g = core.lock().unwrap();
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.qr_method = None;
             g.qr_error = None;
         }
@@ -165,7 +165,7 @@ pub(crate) fn render_qr_panel(
             };
             if secondary_btn(ui, pal, glyph::CONTENT_COPY, btn_lbl) {
                 ui.ctx().copy_text(share.clone());
-                core.lock().unwrap().copied_key = Some((
+                core.lock().unwrap_or_else(|e| e.into_inner()).copied_key = Some((
                     "qr_share".to_string(),
                     Instant::now() + Duration::from_secs(2),
                 ));
@@ -201,7 +201,7 @@ pub(crate) fn trigger_qr_only(
 ) {
     let m = method.to_string();
     let (ipc, rt) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         g.qr_method = Some(m.clone());
         g.qr_loading = true;
         g.qr_error = None;
@@ -212,7 +212,7 @@ pub(crate) fn trigger_qr_only(
     rt.spawn(async move {
         match ipc.request_pairing_qr(&m).await {
             Ok(data) => {
-                let mut g = core_c.lock().unwrap();
+                let mut g = core_c.lock().unwrap_or_else(|e| e.into_inner());
                 g.qr_loading = false;
                 g.qr_data = Some(IssuedQrView {
                     method: data.method,
@@ -223,7 +223,7 @@ pub(crate) fn trigger_qr_only(
                 });
             }
             Err(e) => {
-                let mut g = core_c.lock().unwrap();
+                let mut g = core_c.lock().unwrap_or_else(|e| e.into_inner());
                 g.qr_loading = false;
                 g.qr_error = Some(e.to_string());
             }
@@ -238,7 +238,7 @@ pub(crate) fn trigger_relay_link_refresh(
     force_sync_qr: bool,
 ) {
     let (ipc, rt, should_sync_qr) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         if g.live_relay_loading && !force_sync_qr {
             return;
         }
@@ -257,7 +257,7 @@ pub(crate) fn trigger_relay_link_refresh(
         match ipc.request_pairing_qr("relay_link").await {
             Ok(link_data) => {
                 let sync_qr_now = {
-                    let mut g = core_c.lock().unwrap();
+                    let mut g = core_c.lock().unwrap_or_else(|e| e.into_inner());
                     g.live_relay_loading = false;
                     g.live_relay_link = link_data.share_link;
                     g.live_relay_pair_token = Some(link_data.pair_token);
@@ -269,7 +269,7 @@ pub(crate) fn trigger_relay_link_refresh(
                 if sync_qr_now {
                     match ipc.request_pairing_qr("relay").await {
                         Ok(qr_data) => {
-                            let mut g = core_c.lock().unwrap();
+                            let mut g = core_c.lock().unwrap_or_else(|e| e.into_inner());
                             g.qr_loading = false;
                             g.qr_data = Some(IssuedQrView {
                                 method: qr_data.method,
@@ -281,7 +281,7 @@ pub(crate) fn trigger_relay_link_refresh(
                             });
                         }
                         Err(e) => {
-                            let mut g = core_c.lock().unwrap();
+                            let mut g = core_c.lock().unwrap_or_else(|e| e.into_inner());
                             g.qr_loading = false;
                             g.qr_error = Some(e.to_string());
                         }
@@ -289,7 +289,7 @@ pub(crate) fn trigger_relay_link_refresh(
                 }
             }
             Err(e) => {
-                let mut g = core_c.lock().unwrap();
+                let mut g = core_c.lock().unwrap_or_else(|e| e.into_inner());
                 g.live_relay_loading = false;
                 g.live_relay_expires_at = Some(Instant::now() + Duration::from_secs(5));
                 if should_sync_qr {

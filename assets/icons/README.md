@@ -13,4 +13,4 @@ Cada producto guarda aquí sus 4 archivos `.ico` reales (recomendado incluir 16x
 
 Los íconos del **Driver** (`app.ico`, `setup.ico`, `uninstall.ico`) viven directamente en `nfc-bridge-driver/assets/icons/`.
 
-Puedes sincronizar y convertir automáticamente desde `E:\Github\NFC Bridge\iconos` ejecutando `sync-icons.ps1`. Si algún `.ico` aún no existe, `build.rs` genera un respaldo procedural en compilación.
+Puedes sincronizar y convertir automáticamente desde `iconos/` en el workspace raíz ejecutando `sync-icons.ps1`. Si algún `.ico` aún no existe, `build.rs` genera un respaldo procedural en compilación.

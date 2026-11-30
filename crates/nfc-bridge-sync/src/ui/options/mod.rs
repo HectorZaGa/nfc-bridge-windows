@@ -53,7 +53,7 @@ pub(crate) fn render_options_viewport(
     let ctx = ui.ctx().clone();
     if ctx.input(|i| i.viewport().close_requested()) {
         ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        core.lock().unwrap().close_options();
+        core.lock().unwrap_or_else(|e| e.into_inner()).close_options();
         #[cfg(windows)]
         hide_tray_popup_win32(opt_title);
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -61,7 +61,7 @@ pub(crate) fn render_options_viewport(
     }
 
     let (pal, needs_vis_before, stage_was) = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         if !g.options_open {
             drop(g);
             #[cfg(windows)]
@@ -117,7 +117,7 @@ pub(crate) fn render_options_viewport(
                 pal.accent,
             );
             let title_lbl = {
-                let g = core.lock().unwrap();
+                let g = core.lock().unwrap_or_else(|e| e.into_inner());
                 if g.updates.app_product == "tools" {
                     g.t("title_options_tools").to_string()
                 } else {
@@ -156,7 +156,7 @@ pub(crate) fn render_options_viewport(
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
             }
             if close_resp.clicked() {
-                core.lock().unwrap().close_options();
+                core.lock().unwrap_or_else(|e| e.into_inner()).close_options();
                 #[cfg(windows)]
                 hide_tray_popup_win32(opt_title);
                 ctx.request_repaint_of(ViewportId::ROOT);
@@ -164,7 +164,7 @@ pub(crate) fn render_options_viewport(
 
             let body_h = ui.available_height();
             let (compact_now, active_tab, has_any_update) = {
-                let g = core.lock().unwrap();
+                let g = core.lock().unwrap_or_else(|e| e.into_inner());
                 (g.sidebar_compact, g.options_tab, g.has_pending_update())
             };
 
@@ -208,7 +208,7 @@ pub(crate) fn render_options_viewport(
                                 pal.on_surface_muted,
                             );
                             if tog_resp.clicked() {
-                                let mut g = core.lock().unwrap();
+                                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                 g.sidebar_compact = !g.sidebar_compact;
                                 g.live.ui_settings.settings_sidebar_compact = g.sidebar_compact;
                                 g.persist_ui_settings();
@@ -229,7 +229,7 @@ pub(crate) fn render_options_viewport(
                             ];
 
                             for (tab_id, ic, key, show_dot) in nav_items {
-                                let lbl = { core.lock().unwrap().t(key).to_string() };
+                                let lbl = { core.lock().unwrap_or_else(|e| e.into_inner()).t(key).to_string() };
                                 let selected = active_tab == tab_id;
                                 let btn_rect = Rect::from_min_size(
                                     ui.cursor().min,
@@ -282,7 +282,7 @@ pub(crate) fn render_options_viewport(
                                     ui.painter().circle_filled(dot_pos, 4.0, pal.accent);
                                 }
                                 if resp.clicked() {
-                                    core.lock().unwrap().options_tab = tab_id;
+                                    core.lock().unwrap_or_else(|e| e.into_inner()).options_tab = tab_id;
                                 }
                                 ui.add_space(4.0);
                             }
@@ -320,7 +320,7 @@ pub(crate) fn render_options_viewport(
         });
 
     let pal_change = {
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let pal_after = g.palette();
         if pal_after != pal {
             let dwm_key = (pal_after.is_dark, pal_after.outline);
@@ -334,7 +334,7 @@ pub(crate) fn render_options_viewport(
         }
     };
     if stage_was == 1 {
-        core.lock().unwrap().options_paint_stage = 2;
+        core.lock().unwrap_or_else(|e| e.into_inner()).options_paint_stage = 2;
         ctx.request_repaint();
     }
     if let Some((pal_after, main_title, opt_open, tray_open)) = pal_change {

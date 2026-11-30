@@ -31,7 +31,7 @@ pub(crate) fn render_opt_network(
         mut port_buf,
         fb_opt,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let auto_state = if g.auto_mobile_dirty_until.is_some_and(|t| now < t) {
             g.auto_mobile_optimistic
@@ -86,7 +86,7 @@ pub(crate) fn render_opt_network(
                     |_| {},
                 ) {
                     let next = !autostart_on;
-                    let mut g = core.lock().unwrap();
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                     g.autostart_enabled = next;
                     g.app_config.autostart_with_windows = next;
                     let _ = g.app_config.save();
@@ -110,7 +110,7 @@ pub(crate) fn render_opt_network(
                 0.0,
                 |_| {},
             ) {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.auto_mobile_optimistic = !auto_on;
                 g.auto_mobile_dirty_until =
                     Some(Instant::now() + Duration::from_millis(1600));
@@ -157,7 +157,7 @@ pub(crate) fn render_opt_network(
             });
 
             {
-                let mut g = core.lock().unwrap();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 let dirty = g.net_dirty_until.is_some_and(|t| Instant::now() < t);
                 if ip_has_focus || port_has_focus || dirty {
                     g.net_ip_buf = ip_buf.clone();
@@ -186,7 +186,7 @@ pub(crate) fn render_opt_network(
                         Layout::right_to_left(Align::Center),
                         |ui| {
                             if small_accent_btn(ui, pal, &save_lbl, 96.0, 32.0) {
-                                let mut g = core.lock().unwrap();
+                                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                 let parsed_port =
                                     port_buf.parse::<u16>().ok().filter(|&p| p >= 1024);
                                 if let Some(p) = parsed_port {
@@ -251,7 +251,7 @@ pub(crate) fn render_opt_network(
                                 },
                             );
                             if rresp.clicked() {
-                                let mut g = core.lock().unwrap();
+                                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                 g.net_ip_buf.clear();
                                 g.net_port_buf = "45362".to_string();
                                 g.net_dirty_until =

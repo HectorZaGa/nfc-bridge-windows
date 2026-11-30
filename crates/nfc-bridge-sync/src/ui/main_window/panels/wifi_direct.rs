@@ -32,7 +32,7 @@ pub(crate) fn render_panel_wfd(
         copied_ssid,
         copied_pass,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let snap = &g.live.snapshot;
         let st_txt = if !snap.wfd_enabled {
             g.t("panel_wfd_status_inactive")
@@ -109,7 +109,7 @@ pub(crate) fn render_panel_wfd(
         pal.on_surface,
     ) {
         ui.ctx().copy_text(ssid_val.clone());
-        core.lock().unwrap().copied_key = Some((
+        core.lock().unwrap_or_else(|e| e.into_inner()).copied_key = Some((
             "wfd_ssid".to_string(),
             Instant::now() + Duration::from_secs(2),
         ));
@@ -125,7 +125,7 @@ pub(crate) fn render_panel_wfd(
         pal.accent,
     ) {
         ui.ctx().copy_text(pass_val.clone());
-        core.lock().unwrap().copied_key = Some((
+        core.lock().unwrap_or_else(|e| e.into_inner()).copied_key = Some((
             "wfd_pass".to_string(),
             Instant::now() + Duration::from_secs(2),
         ));

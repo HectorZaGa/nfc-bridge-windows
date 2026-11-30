@@ -54,7 +54,7 @@ pub fn paint_brand_icon(painter: &egui::Painter, rect: Rect, icon: BrandIcon, co
     });
 
     let aspect = {
-        let mut cache = arc.lock().unwrap();
+        let mut cache = arc.lock().unwrap_or_else(|e| e.into_inner());
         *cache.aspects.entry(icon).or_insert_with(|| {
             let (_, _, vw, vh) = parse_viewbox(icon.svg_source()).unwrap_or((0.0, 0.0, 24.0, 24.0));
             (vw / vh.max(1e-3)).max(0.05)
@@ -66,7 +66,7 @@ pub fn paint_brand_icon(painter: &egui::Painter, rect: Rect, icon: BrandIcon, co
     let out_h = (fit.height() * ppp).round().clamp(8.0, 512.0) as usize;
 
     let tex = {
-        let mut cache = arc.lock().unwrap();
+        let mut cache = arc.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(handle) = cache.textures.get(&(icon, out_w, out_h)) {
             handle.clone()
         } else {

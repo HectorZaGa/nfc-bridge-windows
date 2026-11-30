@@ -36,7 +36,7 @@ pub(crate) fn render_panel_relay(
         has_url,
         relay_usable,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let snap = &g.live.snapshot;
         let has_u = snap.relay_url.as_deref().is_some_and(|u| !u.is_empty());
         let st_txt = if snap.relay_connected {
@@ -92,7 +92,7 @@ pub(crate) fn render_panel_relay(
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let mut g = core.lock().unwrap();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let btn_w = 74.0;
         let gap = 6.0;
         let w = (ui.available_width() - btn_w - gap).max(120.0);
@@ -102,7 +102,7 @@ pub(crate) fn render_panel_relay(
             &mut g.relay_url_buf,
             w,
             36.0,
-            "https://nfc-bridge.hectorzaga96.workers.dev",
+            crate::config::DEFAULT_RELAY_URL,
         );
         ui.add_space(gap);
         if small_secondary_btn(ui, pal, &save_lbl, btn_w, 36.0) {
@@ -203,7 +203,7 @@ pub(crate) fn render_panel_relay(
         }
         if copy_resp.clicked() {
             ui.ctx().copy_text(ll.clone());
-            core.lock().unwrap().copied_key = Some((
+            core.lock().unwrap_or_else(|e| e.into_inner()).copied_key = Some((
                 "relay_link".to_string(),
                 Instant::now() + Duration::from_secs(2),
             ));

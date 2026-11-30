@@ -226,4 +226,56 @@ impl SharedUiCore {
             let _ = ipc.send_command(IpcCommand::GetTransportSnapshot).await;
         });
     }
+
+    /// Lista consolidada de dispositivos visibles en selector principal y menú de bandeja,
+    /// anteponiendo el dispositivo USB-AOA efímero si hay enlace o cable presente.
+    pub(crate) fn visible_device_list(&self) -> Vec<crate::ipc::TrustedDeviceInfo> {
+        let st = &self.live;
+        let snap = &st.snapshot;
+        let saved_non_usb: Vec<crate::ipc::TrustedDeviceInfo> = snap
+            .trusted_devices
+            .iter()
+            .filter(|d| !d.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb")))
+            .cloned()
+            .collect();
+        let show_usb = snap.usb_connected
+            || snap.usb_cable_present
+            || (st.connected
+                && (st.active_device_id.as_deref()
+                    == Some(crate::ipc::USB_EPHEMERAL_DEVICE_ID)
+                    || st.transport.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("usb"))));
+        let mut out = Vec::with_capacity(saved_non_usb.len() + 1);
+        if show_usb {
+            let usb_name = if st.connected && st.transport.as_deref() == Some("usb") {
+                st.device_name.clone()
+            } else {
+                None
+            }
+            .or_else(|| snap.usb_peer_name.clone())
+            .or_else(|| if st.connected { st.device_name.clone() } else { None })
+            .or_else(|| saved_non_usb.first().map(|d| d.device_name.clone()))
+            .unwrap_or_else(|| self.t("device_android_fallback").to_string());
+            let usb_mid = snap
+                .usb_peer_mobile_id
+                .clone()
+                .or_else(|| if st.connected { st.mobile_id.clone() } else { None })
+                .or_else(|| saved_non_usb.first().and_then(|d| d.mobile_id.clone()));
+            let usb_os = snap
+                .usb_peer_os
+                .clone()
+                .or_else(|| if st.connected { st.device_os.clone() } else { None })
+                .or_else(|| Some("android".to_string()));
+            out.push(crate::ipc::TrustedDeviceInfo {
+                device_id: crate::ipc::USB_EPHEMERAL_DEVICE_ID.to_string(),
+                device_name: usb_name,
+                created_unix: 0,
+                mobile_id: usb_mid,
+                device_os: usb_os,
+                transport: Some("usb".to_string()),
+                endpoint: Some("USB-AOA".to_string()),
+            });
+        }
+        out.extend(saved_non_usb);
+        out
+    }
 }

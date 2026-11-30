@@ -138,7 +138,11 @@ impl DesktopUpdater {
         }
 
         let local_drv = cur.driver_version.clone().unwrap_or_else(|| "0.0.0".to_string());
-        let drv_missing = DriverManager::new().check_driver_status() == DriverStatus::NotInstalled;
+        let drv_missing = tokio::task::spawn_blocking(|| {
+            DriverManager::new().check_driver_status() == DriverStatus::NotInstalled
+        })
+        .await
+        .unwrap_or(false);
         match self
             .fetch_matching_release(DRIVER_REPO, "nfc-bridge-driver-", false)
             .await

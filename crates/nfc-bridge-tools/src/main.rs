@@ -1,7 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use anyhow::Result;
-use core_proto::{FrameCodec, MessageType, NfcBridgeFrame};
 use nfc_bridge_sync::bootstrap::{run_desktop_app, DesktopLaunchSpec};
 use nfc_bridge_sync::AppConfig;
 use tracing::{info, Level};
@@ -12,14 +11,6 @@ fn main() -> Result<()> {
         .with_max_level(Level::DEBUG)
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
-
-    let test_frame = NfcBridgeFrame::new(
-        MessageType::ReaderStatus,
-        1,
-        bytes::Bytes::from_static(b"STATUS:ACTIVE"),
-    );
-    let encoded = FrameCodec::encode(&test_frame);
-    info!("Trama de prueba BAP codificada ({} bytes)", encoded.len());
 
     if std::env::args().any(|a| a == "--smoke") {
         let config = AppConfig::load_or_default();

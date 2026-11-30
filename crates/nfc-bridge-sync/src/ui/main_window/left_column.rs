@@ -42,7 +42,7 @@ pub(crate) fn render_left_column(
         readonly_lbl,
         readonly_hint,
     ) = {
-        let g = core.lock().unwrap();
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let st = &g.live;
         let snap = &st.snapshot;
         let count_txt = if st.connected {
@@ -350,7 +350,7 @@ pub(crate) fn render_left_column(
                 );
 
                 if has_dropdown && sel_resp.clicked() {
-                    let mut g = core.lock().unwrap();
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                     g.device_dropdown_open = !g.device_dropdown_open;
                 }
 
@@ -359,7 +359,7 @@ pub(crate) fn render_left_column(
                 if !driver_online && !driver_installed {
                     let action_w = (pause_btn_w + 6.0 + 32.0).max(112.0);
                     if small_accent_btn(ui, pal, &install_drv_lbl, action_w, 32.0) {
-                        core.lock().unwrap().open_options(Some(OptionsTab::Updates));
+                        core.lock().unwrap_or_else(|e| e.into_inner()).open_options(Some(OptionsTab::Updates));
                     }
                 } else {
                     let (p_rect, p_resp) = ui.allocate_exact_size(
@@ -460,7 +460,7 @@ pub(crate) fn render_left_column(
                         pal.red_disconnect.gamma_multiply(d_alpha),
                     );
                     if is_connected && d_resp.clicked() {
-                        core.lock().unwrap().send_ipc(IpcCommand::DisconnectDevice);
+                        core.lock().unwrap_or_else(|e| e.into_inner()).send_ipc(IpcCommand::DisconnectDevice);
                     }
                 }
             });
@@ -620,7 +620,7 @@ pub(crate) fn render_left_column(
     for (idx, (key, ic, tk, dk)) in rows.iter().enumerate() {
         let selected = active_panel == *key;
         let (title, desc) = {
-            let g = core.lock().unwrap();
+            let g = core.lock().unwrap_or_else(|e| e.into_inner());
             (
                 g.i18n.t(&lang, tk).to_string(),
                 g.i18n.t(&lang, dk).to_string(),
@@ -689,7 +689,7 @@ pub(crate) fn render_left_column(
         );
 
         if resp.clicked() {
-            let mut g = core.lock().unwrap();
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.active_panel = (*key).to_string();
             g.qr_method = None;
             g.qr_error = None;

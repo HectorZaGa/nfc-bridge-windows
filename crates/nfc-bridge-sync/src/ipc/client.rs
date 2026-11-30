@@ -56,7 +56,9 @@ impl DriverIpcClient {
     }
 
     pub async fn get_live_state(&self) -> DesktopLiveState {
-        let accent = read_windows_accent_hex();
+        let accent = tokio::task::spawn_blocking(read_windows_accent_hex)
+            .await
+            .unwrap_or_else(|_| read_windows_accent_hex());
         let mut st = self.state.write().await;
         st.windows_accent_hex = accent;
         st.clone()
@@ -285,8 +287,14 @@ impl DriverIpcClient {
                 let mut guard = self.cmd_tx.lock().await;
                 *guard = None;
             }
-            let drv_mgr = DriverManager::new();
-            let drv_status = drv_mgr.check_driver_status();
+            let (drv_status, started_ok) = tokio::task::spawn_blocking(move || {
+                let drv_mgr = DriverManager::new();
+                let status = drv_mgr.check_driver_status();
+                (status, false)
+            })
+            .await
+            .unwrap_or((DriverStatus::NotInstalled, false));
+            let _ = started_ok;
             let is_installed = drv_status != DriverStatus::NotInstalled;
             {
                 let mut st = self.state.write().await;
@@ -301,7 +309,10 @@ impl DriverIpcClient {
             {
                 last_auto_start = Some(Instant::now());
                 info!("Servicio NfcBridgeDriver detenido; iniciándolo automáticamente...");
-                if drv_mgr.try_start_driver_service() {
+                let started = tokio::task::spawn_blocking(|| DriverManager::new().try_start_driver_service())
+                    .await
+                    .unwrap_or(false);
+                if started {
                     tokio::time::sleep(Duration::from_millis(500)).await;
                     continue;
                 }
