@@ -1,4 +1,4 @@
-use super::super::icons::{paint_refresh_spin, semibold};
+use super::super::icons::{paint_refresh_spin, paint_refresh_symbol, semibold};
 use super::super::state::SharedUiCore;
 use super::super::theme::ThemePalette;
 use super::super::widgets::{
@@ -83,19 +83,24 @@ pub(crate) fn render_opt_updates(
         );
         let w = gal.size().x + 17.0;
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
-        let ang = if spin_active {
+        if spin_active {
             ui.ctx().request_repaint_after(Duration::from_millis(16));
-            (ui.input(|i| i.time) * 6.5) as f32
+            let ang = (ui.input(|i| i.time) * 6.5) as f32;
+            paint_refresh_spin(
+                ui.painter(),
+                Pos2::new(r.left() + 6.0, r.center().y),
+                4.5,
+                ang,
+                pal.accent,
+            );
         } else {
-            0.0
-        };
-        paint_refresh_spin(
-            ui.painter(),
-            Pos2::new(r.left() + 6.0, r.center().y),
-            4.5,
-            ang,
-            pal.accent,
-        );
+            paint_refresh_symbol(
+                ui.painter(),
+                Pos2::new(r.left() + 6.0, r.center().y),
+                12.5,
+                pal.accent,
+            );
+        }
         ui.painter().galley(
             Pos2::new(r.left() + 15.0, r.center().y - gal.size().y * 0.5),
             gal,

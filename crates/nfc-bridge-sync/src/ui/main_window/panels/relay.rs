@@ -1,8 +1,9 @@
+use super::super::super::brand_svg::SymbolIcon;
 use super::super::super::icons::glyph;
 use super::super::super::state::SharedUiCore;
 use super::super::super::theme::ThemePalette;
 use super::super::super::widgets::{
-    info_kv_row, primary_cta_btn, secondary_btn_accent_icon, small_secondary_btn,
+    info_kv_row, primary_cta_btn, secondary_btn_accent_symbol, small_secondary_btn,
     styled_singleline_input, truncate_text_to_width,
 };
 use super::qr::{trigger_qr_request, trigger_relay_link_refresh};
@@ -220,12 +221,12 @@ pub(crate) fn render_panel_relay(
     panel_push_footer(ui, footer_h);
 
     if relay_usable {
-        if secondary_btn_accent_icon(ui, pal, glyph::REFRESH, &renew_lbl) {
+        if secondary_btn_accent_symbol(ui, pal, SymbolIcon::Refresh, &renew_lbl) {
             trigger_relay_link_refresh(core, ui.ctx(), false);
         }
     } else {
         ui.add_enabled_ui(false, |ui| {
-            let _ = secondary_btn_accent_icon(ui, pal, glyph::REFRESH, &renew_lbl);
+            let _ = secondary_btn_accent_symbol(ui, pal, SymbolIcon::Refresh, &renew_lbl);
         });
     }
     ui.add_space(4.0);

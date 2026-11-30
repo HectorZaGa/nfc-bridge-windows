@@ -32,7 +32,6 @@ pub mod glyph {
     pub const PLAY_ARROW: char = '\u{e037}';
     pub const POWER_SETTINGS_NEW: char = '\u{f8c7}';
     pub const QR_CODE: char = '\u{ef6b}';
-    pub const REFRESH: char = '\u{e5d5}';
     pub const REMOVE: char = '\u{e15b}';
     pub const SETTINGS: char = '\u{e8b8}';
     pub const SMARTPHONE: char = '\u{e7ba}';
@@ -270,7 +269,7 @@ pub fn paint_refresh_spin(
     ));
 }
 
-use super::brand_svg::{paint_brand_icon, BrandIcon};
+use super::brand_svg::{paint_brand_icon, paint_symbol_icon, BrandIcon, SymbolIcon};
 
 pub fn paint_device_os_icon(painter: &egui::Painter, rect: Rect, os: &str, color: Color32) {
     let icon = match os.trim().to_ascii_lowercase().as_str() {
@@ -330,64 +329,31 @@ fn paint_arc_poly(
     painter.add(egui::Shape::line(pts, stroke));
 }
 
-/// Dibuja el ícono vectorial de Sync (dos flechas circulares opuestas), con barra diagonal
-/// de corte cuando `disabled` es `true`.
+/// Dibuja el ícono oficial de Material Symbols para Sync (`sync` / `sync_disabled`).
 pub fn paint_sync_icon(
     painter: &egui::Painter,
     center: Pos2,
     size: f32,
     color: Color32,
     disabled: bool,
-    cutout_bg: Color32,
+    _cutout_bg: Color32,
 ) {
-    let r = size * 0.34;
-    let sw = (size * 0.105).max(1.5);
-    let stroke = Stroke::new(sw, color);
-    let pi = std::f32::consts::PI;
+    let icon = if disabled {
+        SymbolIcon::SyncDisabled
+    } else {
+        SymbolIcon::Sync
+    };
+    paint_symbol_icon(painter, Rect::from_center_size(center, Vec2::splat(size)), icon, color);
+}
 
-    // Arco superior (izquierda -> derecha arriba) + punta derecha
-    paint_arc_poly(painter, center, r, -pi * 0.82, pi * 0.68, stroke);
-    let top_tip_a = -pi * 0.14;
-    let top_p = Pos2::new(center.x + top_tip_a.cos() * r, center.y + top_tip_a.sin() * r);
-    let head = size * 0.19;
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            top_p + Vec2::new(head * 0.25, head * 0.55),
-            top_p + Vec2::new(head * 0.55, -head * 0.85),
-            top_p + Vec2::new(-head * 0.85, -head * 0.10),
-        ],
+/// Dibuja el ícono oficial de Material Symbols para Refresh (`refresh`).
+pub fn paint_refresh_symbol(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    paint_symbol_icon(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(size)),
+        SymbolIcon::Refresh,
         color,
-        Stroke::NONE,
-    ));
-
-    // Arco inferior (derecha -> izquierda abajo) + punta izquierda
-    paint_arc_poly(painter, center, r, pi * 0.18, pi * 0.68, stroke);
-    let bot_tip_a = pi * 0.86;
-    let bot_p = Pos2::new(center.x + bot_tip_a.cos() * r, center.y + bot_tip_a.sin() * r);
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            bot_p + Vec2::new(-head * 0.25, -head * 0.55),
-            bot_p + Vec2::new(-head * 0.55, head * 0.85),
-            bot_p + Vec2::new(head * 0.85, head * 0.10),
-        ],
-        color,
-        Stroke::NONE,
-    ));
-
-    if disabled {
-        let d = size * 0.36;
-        let p0 = Pos2::new(center.x - d, center.y - d);
-        let p1 = Pos2::new(center.x + d, center.y + d);
-        let off = Vec2::new(1.1, -1.1);
-        painter.line_segment(
-            [p0 + off, p1 + off],
-            Stroke::new((size * 0.18).max(2.6), cutout_bg),
-        );
-        painter.line_segment(
-            [p0, p1],
-            Stroke::new((size * 0.10).max(1.5), color),
-        );
-    }
+    );
 }
 
 /// Dibuja una llave inglesa diagonal limpia para la sección "Otros".
