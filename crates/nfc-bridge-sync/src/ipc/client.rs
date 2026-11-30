@@ -79,6 +79,7 @@ impl DriverIpcClient {
                 _ => "system".to_string(),
             },
             settings_sidebar_compact: settings.settings_sidebar_compact,
+            tools_sync_enabled: settings.tools_sync_enabled,
         };
         save_ui_settings_for(&self.product_slug, &clean);
         let mut st = self.state.write().await;

@@ -312,3 +312,114 @@ pub fn paint_update_down_badge(
         Stroke::new(1.7, accent),
     );
 }
+
+fn paint_arc_poly(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_rad: f32,
+    sweep_rad: f32,
+    stroke: Stroke,
+) {
+    let steps = 14usize;
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start_rad + sweep_rad * (i as f32 / steps as f32);
+        pts.push(Pos2::new(center.x + a.cos() * radius, center.y + a.sin() * radius));
+    }
+    painter.add(egui::Shape::line(pts, stroke));
+}
+
+/// Dibuja el ícono vectorial de Sync (dos flechas circulares opuestas), con barra diagonal
+/// de corte cuando `disabled` es `true`.
+pub fn paint_sync_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    color: Color32,
+    disabled: bool,
+    cutout_bg: Color32,
+) {
+    let r = size * 0.34;
+    let sw = (size * 0.105).max(1.5);
+    let stroke = Stroke::new(sw, color);
+    let pi = std::f32::consts::PI;
+
+    // Arco superior (izquierda -> derecha arriba) + punta derecha
+    paint_arc_poly(painter, center, r, -pi * 0.82, pi * 0.68, stroke);
+    let top_tip_a = -pi * 0.14;
+    let top_p = Pos2::new(center.x + top_tip_a.cos() * r, center.y + top_tip_a.sin() * r);
+    let head = size * 0.19;
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            top_p + Vec2::new(head * 0.25, head * 0.55),
+            top_p + Vec2::new(head * 0.55, -head * 0.85),
+            top_p + Vec2::new(-head * 0.85, -head * 0.10),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+
+    // Arco inferior (derecha -> izquierda abajo) + punta izquierda
+    paint_arc_poly(painter, center, r, pi * 0.18, pi * 0.68, stroke);
+    let bot_tip_a = pi * 0.86;
+    let bot_p = Pos2::new(center.x + bot_tip_a.cos() * r, center.y + bot_tip_a.sin() * r);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            bot_p + Vec2::new(-head * 0.25, -head * 0.55),
+            bot_p + Vec2::new(-head * 0.55, head * 0.85),
+            bot_p + Vec2::new(head * 0.85, head * 0.10),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+
+    if disabled {
+        let d = size * 0.36;
+        let p0 = Pos2::new(center.x - d, center.y - d);
+        let p1 = Pos2::new(center.x + d, center.y + d);
+        let off = Vec2::new(1.1, -1.1);
+        painter.line_segment(
+            [p0 + off, p1 + off],
+            Stroke::new((size * 0.18).max(2.6), cutout_bg),
+        );
+        painter.line_segment(
+            [p0, p1],
+            Stroke::new((size * 0.10).max(1.5), color),
+        );
+    }
+}
+
+/// Dibuja una llave inglesa diagonal limpia para la sección "Otros".
+pub fn paint_wrench_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let d = size * 0.31;
+    let sw = (size * 0.14).max(2.0);
+    let handle_start = Pos2::new(center.x - d, center.y + d);
+    let handle_end = Pos2::new(center.x + d * 0.45, center.y - d * 0.45);
+    painter.line_segment([handle_start, handle_end], Stroke::new(sw, color));
+
+    // Cabeza de llave abierta (dos mordazas en ángulo arriba-derecha)
+    let jaw_c = Pos2::new(center.x + d * 0.68, center.y - d * 0.68);
+    let jaw_r = size * 0.20;
+    let pi = std::f32::consts::PI;
+    paint_arc_poly(
+        painter,
+        jaw_c,
+        jaw_r,
+        pi * 0.08,
+        pi * 1.48,
+        Stroke::new((size * 0.115).max(1.6), color),
+    );
+}
+
+/// Dibuja un círculo con verificación limpia para la sección "Tareas".
+pub fn paint_task_alt_icon(painter: &egui::Painter, center: Pos2, size: f32, color: Color32) {
+    let r = size * 0.36;
+    let sw = (size * 0.105).max(1.5);
+    painter.circle_stroke(center, r, Stroke::new(sw, color));
+    let p0 = Pos2::new(center.x - r * 0.45, center.y + r * 0.02);
+    let p1 = Pos2::new(center.x - r * 0.08, center.y + r * 0.38);
+    let p2 = Pos2::new(center.x + r * 0.50, center.y - r * 0.32);
+    painter.line_segment([p0, p1], Stroke::new(sw, color));
+    painter.line_segment([p1, p2], Stroke::new(sw, color));
+}

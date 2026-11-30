@@ -31,7 +31,7 @@ use egui::{Pos2, ViewportBuilder, ViewportCommand, ViewportId};
 use icons::setup_fonts;
 use main_window::render_main_viewport;
 use options::render_options_viewport;
-use state::{OptionsTab, SharedUiCore};
+use state::{OptionsTab, SharedUiCore, ToolsTab};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use theme::{apply_egui_visuals, apply_win32_dwm_to_title, parse_hex_rgb, rgb_to_hex, rgb_to_hsv, ThemePalette};
@@ -139,6 +139,8 @@ pub fn run_desktop_ui(
         editing_device_id: None,
         editing_device_name: String::new(),
         options_tab: OptionsTab::Appearance,
+        tools_tab: ToolsTab::Read,
+        tools_sidebar_expanded: false,
         language_dropdown_open: false,
         net_dirty_until: None,
         net_feedback: None,
@@ -171,7 +173,7 @@ pub fn run_desktop_ui(
     let mut native_options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(app_title)
-            .with_inner_size([860.0, 504.0])
+            .with_inner_size([808.0, 486.0])
             .with_visible(initial_visible)
             .with_decorations(false)
             .with_resizable(false)

@@ -23,6 +23,15 @@ pub(crate) enum OptionsTab {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolsTab {
+    Read,
+    Write,
+    Other,
+    Tasks,
+    Sync,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TraySubmenu {
     Devices,
     Qr,
@@ -88,6 +97,8 @@ pub(crate) struct SharedUiCore {
 
     pub(crate) options_tab: OptionsTab,
     pub(crate) sidebar_compact: bool,
+    pub(crate) tools_tab: ToolsTab,
+    pub(crate) tools_sidebar_expanded: bool,
     pub(crate) language_dropdown_open: bool,
 
     pub(crate) net_ip_buf: String,
@@ -192,6 +203,15 @@ impl SharedUiCore {
         self.rt.spawn(async move {
             ipc.update_ui_settings(settings).await;
         });
+    }
+
+    pub(crate) fn set_tools_sync_enabled(&mut self, enabled: bool) {
+        self.live.ui_settings.tools_sync_enabled = enabled;
+        if !enabled {
+            self.qr_method = None;
+            self.qr_error = None;
+        }
+        self.persist_ui_settings();
     }
 
     pub(crate) fn send_ipc(&mut self, cmd: IpcCommand) {

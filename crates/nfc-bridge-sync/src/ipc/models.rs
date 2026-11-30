@@ -246,6 +246,8 @@ pub struct SyncUiSettings {
     pub language: String,
     #[serde(default)]
     pub settings_sidebar_compact: bool,
+    #[serde(default)]
+    pub tools_sync_enabled: bool,
 }
 
 impl SyncUiSettings {
@@ -271,6 +273,7 @@ impl Default for SyncUiSettings {
             auto_update_driver: false,
             language: default_language(),
             settings_sidebar_compact: false,
+            tools_sync_enabled: false,
         }
     }
 }

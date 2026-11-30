@@ -73,11 +73,11 @@ pub(crate) fn render_qr_panel(
     } else {
         36.0
     };
-    let mid_space = (ui.available_height() - bottom_block_h - 192.0).max(16.0);
-    ui.add_space((mid_space * 0.5).clamp(6.0, 22.0));
+    let mid_space = (ui.available_height() - bottom_block_h - 180.0).max(12.0);
+    ui.add_space((mid_space * 0.5).clamp(6.0, 20.0));
 
     ui.vertical_centered(|ui| {
-        let (qr_rect, _) = ui.allocate_exact_size(Vec2::splat(192.0), Sense::hover());
+        let (qr_rect, _) = ui.allocate_exact_size(Vec2::splat(180.0), Sense::hover());
         if loading {
             ui.painter()
                 .rect_filled(qr_rect, CornerRadius::same(8), Color32::WHITE);
