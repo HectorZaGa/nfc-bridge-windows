@@ -54,12 +54,22 @@ pub enum IpcCommand {
     SendHceCommand { enable: bool, ndef_hex: String, summary: String },
     RequestRemoteApps,
     RequestRemoteFiles { scope: String },
+    RequestRemoteContacts,
 }
 
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RemoteAppEntry {
     pub name: String,
     pub pkg: String,
+    #[serde(default)]
+    pub icon_rgba_b64: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct RemoteAppIconEntry {
+    pub pkg: String,
+    #[serde(rename = "rgbaB64")]
+    pub rgba_b64: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -68,6 +78,22 @@ pub struct RemoteFileEntry {
     pub uri: String,
     #[serde(default)]
     pub detail: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct RemoteContactEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub org: String,
+    #[serde(default)]
+    pub phone: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub website: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,9 +297,16 @@ pub enum IpcEvent {
     RemoteAppsResult {
         apps_json: String,
     },
+    RemoteAppIconsChunk {
+        icons_json: String,
+    },
     RemoteFilesResult {
         scope: String,
         files_json: String,
+    },
+    RemoteContactsResult {
+        status: String,
+        contacts_json: String,
     },
     Error {
         message: String,

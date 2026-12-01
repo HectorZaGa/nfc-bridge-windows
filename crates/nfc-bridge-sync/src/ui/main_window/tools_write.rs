@@ -13,13 +13,19 @@ use super::super::options::color_picker::{build_hue_bar_image, build_sv_panel_im
 use super::super::state::SharedUiCore;
 use super::super::theme::{hsv_to_rgb, parse_hex_rgb, rgb_to_hsv, ThemePalette};
 use super::super::widgets::toggle_switch;
-use crate::ipc::{IpcCommand, RemoteAppEntry, RemoteFileEntry};
+use crate::ipc::{IpcCommand, RemoteAppEntry, RemoteContactEntry, RemoteFileEntry};
 use crate::tools::{
+    apps_cache::{decode_base64, load_cached_apps, save_cached_apps},
     catalog::{
-        enumerate_windows_bluetooth_devices, enumerate_windows_wifi_profiles, has_picker,
-        meta_for_type, pick_open_file, pick_save_file, preset_fallback_glyph, BluetoothDeviceInfo,
-        CatalogPreset, WifiProfileInfo, CURRENCY_META, EDITABLE_RECORD_CATALOG, PAYMENT_PRESETS,
+        enumerate_windows_bluetooth_devices, enumerate_windows_wifi_profiles, meta_for_type,
+        picker_symbol_for_type, pick_open_file, pick_save_file, preset_fallback_glyph,
+        BluetoothDeviceInfo, CatalogPreset, WifiProfileInfo, CURRENCY_META,
+        EDITABLE_RECORD_CATALOG, OPEN_PRINT_TAG_CATEGORIES, OPEN_PRINT_TAG_CERTS, PAYMENT_PRESETS,
         SEARCH_PRESETS, SOCIAL_PRESETS, VIDEO_PRESETS,
+    },
+    google_contacts::{
+        connect_and_fetch_google_contacts, load_google_client_config, save_google_client_config,
+        GoogleOAuthClientConfig,
     },
     ndef_encoder::{
         calculate_message_byte_size, encode_message_bytes, next_unique_id, parse_csv_to_batches,
@@ -33,10 +39,10 @@ use crate::tools::{
     },
 };
 use egui::{
-    Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText, ScrollArea,
-    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
+    Align, Color32, ColorImage, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,6 +60,8 @@ pub enum WriteRightView {
     Picker,
     CurrencyPicker,
     ColorPicker,
+    FilamentTagsPicker,
+    FilamentCertsPicker,
     WriteProgress,
     Profiles,
     SaveProfile,
@@ -63,6 +71,7 @@ pub enum AsyncWriteUpdate {
     PlayResolved(Option<String>),
     WifiLoaded(Vec<WifiProfileInfo>),
     BtLoaded(Vec<BluetoothDeviceInfo>),
+    GoogleContactsLoaded(Result<Vec<RemoteContactEntry>, String>),
     PcscWriteDone(Result<(usize, bool, String), String>),
 }
 
@@ -106,13 +115,30 @@ pub(crate) struct ToolsWriteState {
     pub phone_apps: Vec<RemoteAppEntry>,
     pub phone_apps_loading: bool,
     pub phone_apps_loaded: bool,
-    pub app_picker_show_phone: bool,
+    pub app_link_mode: bool,
+    pub app_icon_textures: HashMap<String, TextureHandle>,
 
     pub phone_files: Vec<RemoteFileEntry>,
     pub phone_files_scope: String,
     pub phone_files_loading: bool,
     pub phone_files_loaded: bool,
     pub file_picker_show_phone: bool,
+
+    // Contactos recuperados desde Android / Google Contacts: SOLO EN MEMORIA (nunca se guardan en disco).
+    pub phone_contacts: Vec<RemoteContactEntry>,
+    pub phone_contacts_loading: bool,
+    pub phone_contacts_perm_missing: bool,
+    pub google_contacts: Vec<RemoteContactEntry>,
+    pub google_contacts_loading: bool,
+    pub google_contacts_error: Option<String>,
+    pub google_setup_open: bool,
+    pub google_client_id_input: String,
+    pub google_client_secret_input: String,
+
+    pub show_3d_advanced: bool,
+    pub filament_selected_items: BTreeSet<String>,
+    pub filament_collapsed_cats: BTreeSet<String>,
+    pub filament_tags_search: String,
 
     pub currency_search: String,
 
@@ -156,6 +182,16 @@ impl ToolsWriteState {
         } else {
             Vec::new()
         };
+        let cached_apps = if load_disk {
+            load_cached_apps()
+        } else {
+            Vec::new()
+        };
+        let g_cfg = if load_disk {
+            load_google_client_config()
+        } else {
+            GoogleOAuthClientConfig::default()
+        };
         Self {
             records: Vec::new(),
             verify_after_write: true,
@@ -185,15 +221,29 @@ impl ToolsWriteState {
             bt_devices: Vec::new(),
             bt_loaded_once: false,
             bt_loading: false,
-            phone_apps: Vec::new(),
+            phone_apps_loaded: !cached_apps.is_empty(),
+            phone_apps: cached_apps,
             phone_apps_loading: false,
-            phone_apps_loaded: false,
-            app_picker_show_phone: false,
+            app_link_mode: false,
+            app_icon_textures: HashMap::new(),
             phone_files: Vec::new(),
             phone_files_scope: "downloads".to_string(),
             phone_files_loading: false,
             phone_files_loaded: false,
             file_picker_show_phone: false,
+            phone_contacts: Vec::new(),
+            phone_contacts_loading: false,
+            phone_contacts_perm_missing: false,
+            google_contacts: Vec::new(),
+            google_contacts_loading: false,
+            google_contacts_error: None,
+            google_setup_open: false,
+            google_client_id_input: g_cfg.client_id,
+            google_client_secret_input: g_cfg.client_secret,
+            show_3d_advanced: false,
+            filament_selected_items: BTreeSet::new(),
+            filament_collapsed_cats: BTreeSet::new(),
+            filament_tags_search: String::new(),
             currency_search: String::new(),
             color_picker_key: String::new(),
             color_hsv_h: 24.0,
@@ -255,6 +305,8 @@ impl ToolsWriteState {
         self.picker_search.clear();
         self.play_input.clear();
         self.play_status = None;
+        self.app_link_mode = false;
+        self.show_3d_advanced = false;
         self.nav_right(WriteRightView::RecordForm, 1.0);
     }
 
@@ -266,6 +318,11 @@ impl ToolsWriteState {
         self.picker_search.clear();
         self.play_input.clear();
         self.play_status = None;
+        self.app_link_mode = false;
+        self.show_3d_advanced = spec.record_type == NdefRecordType::Print3dFilament
+            && PRINT3D_ADVANCED_KEYS
+                .iter()
+                .any(|k| self.form_fields.get(*k).is_some_and(|v| !v.trim().is_empty()));
         self.nav_right(WriteRightView::RecordForm, 1.0);
     }
 
@@ -331,15 +388,24 @@ enum WriteAction {
     OpenCurrencyPicker,
     OpenColorPicker(&'static str),
     ApplyColorPicker,
+    OpenFilamentTagsPicker,
+    ApplyFilamentTags,
+    OpenFilamentCertsPicker,
+    ApplyFilamentCerts,
+    ClearFilamentSelection,
     BackToRecordForm,
     ApplyPreset { field: &'static str, value: String, extra: Option<(&'static str, String)> },
     ApplyWifi(WifiProfileInfo),
     ApplyBt(BluetoothDeviceInfo),
+    ApplyContact(RemoteContactEntry),
     RefreshWifi,
     RefreshBt,
     LookupPlayStore(String),
-    ToggleAppPhoneList(bool),
+    SetAppLinkMode(bool),
     FetchPhoneApps,
+    FetchPhoneContacts,
+    ConnectGoogleContacts,
+    ToggleGoogleSetup,
     PickFileForRecord,
     ToggleFilePhoneList(bool),
     SetFileScope(&'static str),
@@ -368,11 +434,51 @@ enum WriteAction {
     ClearFormFields,
 }
 
+const PRINT3D_ADVANCED_KEYS: &[&str] = &[
+    "color2Hex",
+    "color3Hex",
+    "color4Hex",
+    "ral",
+    "preheatTemp",
+    "chamberTemp",
+    "dryingTemp",
+    "dryingTime",
+    "minNozzleDiameter",
+    "tdHueForge",
+    "shoreA",
+    "shoreD",
+    "measuredWeight",
+    "emptySpoolWeight",
+    "nominalLength",
+    "measuredLength",
+    "coreDiameter",
+    "spoolWidth",
+    "outerDiameter",
+    "hubDiameter",
+    "tags",
+    "certifications",
+    "abbreviation",
+    "country",
+    "gtin",
+    "unitId",
+    "productId",
+    "materialId",
+    "manufactureDate",
+    "expirationDate",
+];
+
 pub(crate) fn render_tools_write_tab(
     core: &Arc<Mutex<SharedUiCore>>,
     ui: &mut egui::Ui,
     pal: &ThemePalette,
 ) {
+    let avail = ui.available_rect_before_wrap();
+    if ui.ctx().input(|i| i.viewport().minimized == Some(true))
+        || avail.width() < 200.0
+        || avail.height() < 120.0
+    {
+        return;
+    }
     let snap = {
         let g = core.lock().unwrap_or_else(|e| e.into_inner());
         let lang = g.current_lang().to_string();
@@ -451,7 +557,7 @@ pub(crate) fn render_tools_write_tab(
         let exit_rect = left_rect.translate(Vec2::new(exit_dx, 0.0));
         let mut ignored = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(exit_rect), |ui| {
-            ui.set_clip_rect(left_rect);
+            ui.set_clip_rect(ui.clip_rect().intersect(left_rect));
             ui.disable();
             render_left_view(core, ui, pal, &snap, prev_v, "prev", &mut ignored);
         });
@@ -463,7 +569,7 @@ pub(crate) fn render_tools_write_tab(
     };
     let enter_l_rect = left_rect.translate(Vec2::new(enter_l_dx, 0.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(enter_l_rect), |ui| {
-        ui.set_clip_rect(left_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(left_rect));
         render_left_view(core, ui, pal, &snap, left_cur, "cur", &mut action);
     });
 
@@ -482,7 +588,7 @@ pub(crate) fn render_tools_write_tab(
         let exit_r = right_inner.translate(Vec2::new(exit_dx, 0.0));
         let mut ignored = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(exit_r), |ui| {
-            ui.set_clip_rect(right_inner);
+            ui.set_clip_rect(ui.clip_rect().intersect(right_inner));
             ui.disable();
             render_right_view(core, ui, pal, &snap, prev_r, "prev", &mut ignored);
         });
@@ -494,7 +600,7 @@ pub(crate) fn render_tools_write_tab(
     };
     let enter_r_rect = right_inner.translate(Vec2::new(enter_r_dx, 0.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(enter_r_rect), |ui| {
-        ui.set_clip_rect(right_inner);
+        ui.set_clip_rect(ui.clip_rect().intersect(right_inner));
         render_right_view(core, ui, pal, &snap, right_cur, "cur", &mut action);
     });
 
@@ -1302,6 +1408,12 @@ fn render_right_view(
         WriteRightView::ColorPicker => {
             render_right_color_picker(core, ui, pal, snap, pass_tag, action)
         }
+        WriteRightView::FilamentTagsPicker => {
+            render_right_filament_tags_picker(core, ui, pal, snap, pass_tag, action)
+        }
+        WriteRightView::FilamentCertsPicker => {
+            render_right_filament_certs_picker(core, ui, pal, snap, pass_tag, action)
+        }
         WriteRightView::WriteProgress => {
             render_right_write_progress(core, ui, pal, snap, pass_tag, action)
         }
@@ -1379,7 +1491,7 @@ fn render_right_queue(
 
     ui.add_space(8.0);
     let avail_rect = ui.available_rect_before_wrap();
-    let footer_h = 100.0;
+    let footer_h = 114.0;
     let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 72.0);
     let body_rect = Rect::from_min_max(
         avail_rect.min,
@@ -1392,11 +1504,10 @@ fn render_right_queue(
     ui.allocate_rect(avail_rect, Sense::hover());
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.set_clip_rect(body_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
         let scroll_h = body_rect.height().max(40.0);
         ScrollArea::vertical()
             .id_salt(("nb_w_queue_scroll", pass_tag))
-            .min_scrolled_height(scroll_h)
             .max_height(scroll_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1540,7 +1651,7 @@ fn render_right_queue(
 
     // ── Footer fijo anclado al fondo exacto (cero recorte inferior) ───────
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-        ui.set_clip_rect(footer_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
         ui.spacing_mut().item_spacing.y = 0.0;
 
         let sep_w = ui.available_width();
@@ -1673,7 +1784,7 @@ fn render_right_form(
         )
     };
     let meta = meta_for_type(rtype);
-    let show_search_btn = has_picker(rtype);
+    let top_picker_sym = picker_symbol_for_type(rtype);
 
     let wf_back_id = ui.make_persistent_id(("nb_wf_back2", pass_tag));
     let wf_search_id = ui.make_persistent_id(("nb_wf_search_top", pass_tag));
@@ -1682,11 +1793,7 @@ fn render_right_form(
         pal,
         meta.title(snap.lang_is_es),
         wf_back_id,
-        if show_search_btn {
-            Some((glyph::SEARCH, wf_search_id))
-        } else {
-            None
-        },
+        top_picker_sym.map(|sym| (sym, wf_search_id)),
     );
     if back_clk {
         *action = Some(WriteAction::CancelRecordForm);
@@ -1714,19 +1821,111 @@ fn render_right_form(
     );
     ui.allocate_rect(avail_rect, Sense::hover());
 
+    let (adv_show_lbl, adv_hide_lbl, none_lbl) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.t("tools_write_adv_show").to_string(),
+            g.t("tools_write_adv_hide").to_string(),
+            g.t("tools_write_none_sel").to_string(),
+        )
+    };
     let mut preview_bytes = 0usize;
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.set_clip_rect(body_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
         let scroll_h = body_rect.height().max(40.0);
         let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut g.tools_write;
         ScrollArea::vertical()
             .id_salt(("nb_wf_scroll", rtype, pass_tag))
             .max_height(scroll_h)
-            .min_scrolled_height(scroll_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for fd in meta.fields {
+                    if rtype == NdefRecordType::Print3dFilament {
+                        if fd.key == "color2Hex" {
+                            let tw = (ui.available_width() - 4.0).max(120.0);
+                            let (tr, tresp) = ui.allocate_exact_size(Vec2::new(tw, 30.0), Sense::click());
+                            ui.painter().rect(
+                                tr,
+                                CornerRadius::same(8),
+                                if tresp.hovered() { pal.surface_elevated } else { pal.surface },
+                                Stroke::new(1.0, if tresp.hovered() { pal.accent_border } else { pal.outline }),
+                                StrokeKind::Inside,
+                            );
+                            let lbl = if w.show_3d_advanced { &adv_hide_lbl } else { &adv_show_lbl };
+                            let fnt = semibold(11.6);
+                            let gal = ui.painter().layout_no_wrap(lbl.clone(), fnt.clone(), pal.on_surface);
+                            let ic_w = 16.0;
+                            let gap = 6.0;
+                            let sx = tr.center().x - (gal.size().x + gap + ic_w) * 0.5;
+                            let dy = cap_center_offset_y(ui.painter(), &fnt);
+                            ui.painter().galley(Pos2::new(sx, tr.center().y - dy), gal, pal.on_surface);
+                            paint_glyph(
+                                ui.painter(),
+                                Pos2::new(sx + (tr.center().x - sx) * 2.0 - ic_w * 0.5, tr.center().y),
+                                if w.show_3d_advanced { glyph::KEYBOARD_ARROW_UP } else { glyph::KEYBOARD_ARROW_DOWN },
+                                16.0,
+                                pal.on_surface_muted,
+                            );
+                            if tresp.clicked() {
+                                w.show_3d_advanced = !w.show_3d_advanced;
+                            }
+                            ui.add_space(9.0);
+                        }
+                        if PRINT3D_ADVANCED_KEYS.contains(&fd.key) && !w.show_3d_advanced {
+                            continue;
+                        }
+                    }
+
+                    if rtype == NdefRecordType::Print3dFilament && (fd.key == "tags" || fd.key == "certifications") {
+                        let summary_raw = w.form_fields.get(fd.key).cloned().unwrap_or_default();
+                        let summary = if summary_raw.trim().is_empty() {
+                            none_lbl.clone()
+                        } else {
+                            summary_raw
+                        };
+                        let rw = (ui.available_width() - 4.0).max(120.0);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 44.0), Sense::click());
+                        ui.painter().rect(
+                            r,
+                            CornerRadius::same(8),
+                            if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                            Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 12.0, r.min.y + 7.0),
+                            egui::Align2::LEFT_TOP,
+                            fd.label(snap.lang_is_es),
+                            semibold(11.0),
+                            pal.on_surface_muted,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 12.0, r.min.y + 23.0),
+                            egui::Align2::LEFT_TOP,
+                            ellipsize(&summary, (rw - 48.0).max(60.0), 12.0),
+                            FontId::proportional(12.0),
+                            pal.on_surface,
+                        );
+                        let sym = if fd.key == "tags" { glyph::SELL } else { glyph::VERIFIED };
+                        paint_glyph(
+                            ui.painter(),
+                            Pos2::new(r.max.x - 18.0, r.center().y),
+                            sym,
+                            18.0,
+                            pal.accent_on_soft,
+                        );
+                        if resp.clicked() {
+                            *action = Some(if fd.key == "tags" {
+                                WriteAction::OpenFilamentTagsPicker
+                            } else {
+                                WriteAction::OpenFilamentCertsPicker
+                            });
+                        }
+                        ui.add_space(9.0);
+                        continue;
+                    }
+
                     ui.label(
                         RichText::new(fd.label(snap.lang_is_es))
                             .font(semibold(11.5))
@@ -1757,81 +1956,81 @@ fn render_right_form(
                         );
                     } else if rtype == NdefRecordType::PaymentLink && fd.key == "currency" {
                         let row_w = (ui.available_width() - 4.0).max(120.0);
-                        let input_w = (row_w - 38.0).max(60.0);
                         let cur_upper = val.trim().to_ascii_uppercase();
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                        let (row_r, _) = ui.allocate_exact_size(Vec2::new(row_w, 30.0), Sense::hover());
+                        let input_r = Rect::from_min_size(row_r.min, Vec2::new((row_w - 40.0).max(60.0), 30.0));
+                        let btn_r = Rect::from_min_size(Pos2::new(input_r.max.x + 8.0, row_r.min.y), Vec2::new(32.0, 30.0));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(input_r), |ui| {
                             let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
                             render_centered_singleline(
                                 ui,
                                 pal,
                                 val,
-                                Vec2::new(input_w, 30.0),
+                                input_r.size(),
                                 fd.placeholder(snap.lang_is_es),
                                 ed_id,
                                 None,
                             );
-                            let (btn_r, btn_resp) =
-                                ui.allocate_exact_size(Vec2::new(32.0, 30.0), Sense::click());
-                            ui.painter().rect(
-                                btn_r,
-                                CornerRadius::same(8),
-                                if btn_resp.hovered() { pal.surface_elevated } else { pal.surface_card },
-                                Stroke::new(1.0, if btn_resp.hovered() { pal.accent_border } else { pal.outline }),
-                                StrokeKind::Inside,
-                            );
-                            let flag_r = Rect::from_center_size(btn_r.center(), Vec2::splat(20.0));
-                            if !paint_currency_flag(ui.painter(), flag_r, &cur_upper) {
-                                paint_glyph(ui.painter(), btn_r.center(), glyph::MONEY, 16.0, pal.accent_on_soft);
-                            }
-                            if btn_resp.clicked() {
-                                *action = Some(WriteAction::OpenCurrencyPicker);
-                            }
                         });
+                        let btn_resp = ui.interact(btn_r, ui.make_persistent_id(("nb_wf_cur_btn", pass_tag)), Sense::click());
+                        ui.painter().rect(
+                            btn_r,
+                            CornerRadius::same(8),
+                            if btn_resp.hovered() { pal.surface_elevated } else { pal.surface_card },
+                            Stroke::new(1.0, if btn_resp.hovered() { pal.accent_border } else { pal.outline }),
+                            StrokeKind::Inside,
+                        );
+                        let flag_r = Rect::from_center_size(btn_r.center(), Vec2::splat(20.0));
+                        if !paint_currency_flag(ui.painter(), flag_r, &cur_upper) {
+                            paint_glyph(ui.painter(), btn_r.center(), glyph::MONEY, 16.0, pal.accent_on_soft);
+                        }
+                        if btn_resp.clicked() {
+                            *action = Some(WriteAction::OpenCurrencyPicker);
+                        }
                     } else if rtype == NdefRecordType::Print3dFilament && is_color_hex_key(fd.key) {
                         let row_w = (ui.available_width() - 4.0).max(120.0);
-                        let input_w = (row_w - 38.0).max(60.0);
                         let parsed_col = parse_optional_hex_rgb(val);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                        let (row_r, _) = ui.allocate_exact_size(Vec2::new(row_w, 30.0), Sense::hover());
+                        let input_r = Rect::from_min_size(row_r.min, Vec2::new((row_w - 40.0).max(60.0), 30.0));
+                        let sw_r = Rect::from_min_size(Pos2::new(input_r.max.x + 8.0, row_r.min.y), Vec2::new(32.0, 30.0));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(input_r), |ui| {
                             let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
                             render_centered_singleline(
                                 ui,
                                 pal,
                                 val,
-                                Vec2::new(input_w, 30.0),
+                                input_r.size(),
                                 fd.placeholder(snap.lang_is_es),
                                 ed_id,
                                 Some("#"),
                             );
-                            let (sw_r, sw_resp) =
-                                ui.allocate_exact_size(Vec2::new(32.0, 30.0), Sense::click());
-                            let (fill_c, icon_c, border_c) = if let Some((r, g_c, b)) = parsed_col {
-                                let fill = Color32::from_rgb(r, g_c, b);
-                                (
-                                    fill,
-                                    contrast_icon_color(r, g_c, b),
-                                    if sw_resp.hovered() { pal.accent } else { pal.outline },
-                                )
-                            } else {
-                                (
-                                    if sw_resp.hovered() { pal.surface_elevated } else { pal.surface_card },
-                                    pal.accent_on_soft,
-                                    if sw_resp.hovered() { pal.accent_border } else { pal.outline },
-                                )
-                            };
-                            ui.painter().rect(
-                                sw_r,
-                                CornerRadius::same(8),
-                                fill_c,
-                                Stroke::new(1.0, border_c),
-                                StrokeKind::Inside,
-                            );
-                            paint_glyph(ui.painter(), sw_r.center(), glyph::COLORIZE, 15.0, icon_c);
-                            if sw_resp.clicked() {
-                                *action = Some(WriteAction::OpenColorPicker(fd.key));
-                            }
                         });
+                        let sw_resp = ui.interact(sw_r, ui.make_persistent_id(("nb_wf_col_btn", fd.key, pass_tag)), Sense::click());
+                        let (fill_c, icon_c, border_c) = if let Some((r, g_c, b)) = parsed_col {
+                            let fill = Color32::from_rgb(r, g_c, b);
+                            (
+                                fill,
+                                contrast_icon_color(r, g_c, b),
+                                if sw_resp.hovered() { pal.accent } else { pal.outline },
+                            )
+                        } else {
+                            (
+                                if sw_resp.hovered() { pal.surface_elevated } else { pal.surface_card },
+                                pal.accent_on_soft,
+                                if sw_resp.hovered() { pal.accent_border } else { pal.outline },
+                            )
+                        };
+                        ui.painter().rect(
+                            sw_r,
+                            CornerRadius::same(8),
+                            fill_c,
+                            Stroke::new(1.0, border_c),
+                            StrokeKind::Inside,
+                        );
+                        paint_glyph(ui.painter(), sw_r.center(), glyph::COLORIZE, 15.0, icon_c);
+                        if sw_resp.clicked() {
+                            *action = Some(WriteAction::OpenColorPicker(fd.key));
+                        }
                     } else {
                         let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
                         render_centered_singleline(
@@ -1867,7 +2066,7 @@ fn render_right_form(
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-        ui.set_clip_rect(footer_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
         ui.spacing_mut().item_spacing.y = 0.0;
 
         let sep_w = ui.available_width();
@@ -1933,6 +2132,7 @@ fn render_right_picker(
 ) {
     let (
         rtype,
+        app_link_mode,
         search_ph,
         play_lbl,
         play_ph,
@@ -1943,6 +2143,19 @@ fn render_right_picker(
         scope_all_lbl,
         apps_phone_fmt,
         apps_offline_lbl,
+        app_by_link_lbl,
+        app_by_link_sub,
+        app_cached_lbl,
+        contacts_title,
+        contacts_search_ph,
+        contacts_phone_fmt,
+        contacts_phone_off,
+        contacts_google_lbl,
+        contacts_perm_lbl,
+        contacts_gid_lbl,
+        contacts_gsec_lbl,
+        contacts_gbtn_lbl,
+        contacts_mem_note,
         offline_hint_lbl,
         no_res,
         scanning_lbl,
@@ -1950,6 +2163,7 @@ fn render_right_picker(
         let g = core.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.tools_write.form_type,
+            g.tools_write.app_link_mode,
             g.t("tools_write_search_presets").to_string(),
             g.t("tools_write_play_lookup").to_string(),
             g.t("tools_write_play_ph").to_string(),
@@ -1960,6 +2174,19 @@ fn render_right_picker(
             g.t("tools_write_file_scope_all").to_string(),
             g.t("tools_write_apps_phone").to_string(),
             g.t("tools_write_apps_phone_offline").to_string(),
+            g.t("tools_write_app_by_link").to_string(),
+            g.t("tools_write_app_by_link_sub").to_string(),
+            g.t("tools_write_app_cached_tag").to_string(),
+            g.t("tools_write_contacts_title").to_string(),
+            g.t("tools_write_contacts_search").to_string(),
+            g.t("tools_write_contacts_phone").to_string(),
+            g.t("tools_write_contacts_phone_off").to_string(),
+            g.t("tools_write_contacts_google").to_string(),
+            g.t("tools_write_contacts_perm_missing").to_string(),
+            g.t("tools_write_contacts_google_id").to_string(),
+            g.t("tools_write_contacts_google_secret").to_string(),
+            g.t("tools_write_contacts_google_btn").to_string(),
+            g.t("tools_write_contacts_session_note").to_string(),
             g.t("tools_write_sync_offline_hint").to_string(),
             g.t("tools_write_no_results").to_string(),
             g.t("tools_write_scanning").to_string(),
@@ -1969,6 +2196,7 @@ fn render_right_picker(
     let dev_name = snap.device_name.as_deref().unwrap_or("Android");
     let apps_phone_lbl = apps_phone_fmt.replace("{device}", dev_name);
     let file_phone_lbl = file_phone_fmt.replace("{device}", dev_name);
+    let contacts_phone_lbl = contacts_phone_fmt.replace("{device}", dev_name);
 
     let title = match (rtype, snap.lang_is_es) {
         (NdefRecordType::Social, true) => "Elegir red social",
@@ -1979,18 +2207,39 @@ fn render_right_picker(
         (NdefRecordType::PaymentLink, false) => "Choose payment provider",
         (NdefRecordType::Video, true) => "Elegir plataforma de vídeo",
         (NdefRecordType::Video, false) => "Choose video platform",
-        (NdefRecordType::Application, true) => "Buscar app Android (Play Store)",
-        (NdefRecordType::Application, false) => "Lookup Android app (Play Store)",
+        (NdefRecordType::Application, true) => {
+            if app_link_mode { "Mediante enlace (Play Store)" } else { "Elegir aplicación" }
+        }
+        (NdefRecordType::Application, false) => {
+            if app_link_mode { "By link (Play Store)" } else { "Choose application" }
+        }
         (NdefRecordType::WifiWsc, true) => "Redes Wi-Fi de Windows",
         (NdefRecordType::WifiWsc, false) => "Windows Wi-Fi profiles",
         (NdefRecordType::BluetoothOob, true) => "Dispositivos Bluetooth",
         (NdefRecordType::BluetoothOob, false) => "Bluetooth devices",
         (NdefRecordType::FileLink, true) => "Seleccionar archivo",
         (NdefRecordType::FileLink, false) => "Select file",
+        (
+            NdefRecordType::Phone
+            | NdefRecordType::Sms
+            | NdefRecordType::Vcard
+            | NdefRecordType::Emergency
+            | NdefRecordType::Email,
+            _,
+        ) => contacts_title.as_str(),
         _ => "Selector",
     };
 
-    let needs_refresh = matches!(rtype, NdefRecordType::WifiWsc | NdefRecordType::BluetoothOob);
+    let needs_refresh = matches!(rtype, NdefRecordType::WifiWsc | NdefRecordType::BluetoothOob)
+        || (rtype == NdefRecordType::Application && !app_link_mode && sync_ready)
+        || (matches!(
+            rtype,
+            NdefRecordType::Phone
+                | NdefRecordType::Sms
+                | NdefRecordType::Vcard
+                | NdefRecordType::Emergency
+                | NdefRecordType::Email
+        ) && sync_ready);
     let wp_back_id = ui.make_persistent_id(("nb_wp_back", pass_tag));
     let wp_ref_id = ui.make_persistent_id(("nb_wp_refresh", pass_tag));
     let (back_clk, extra_clk) = render_nav_header_pair(
@@ -2005,11 +2254,21 @@ fn render_right_picker(
         },
     );
     if back_clk {
-        *action = Some(WriteAction::BackToRecordForm);
+        if rtype == NdefRecordType::Application && app_link_mode {
+            *action = Some(WriteAction::SetAppLinkMode(false));
+        } else {
+            *action = Some(WriteAction::BackToRecordForm);
+        }
     } else if extra_clk {
         match rtype {
             NdefRecordType::WifiWsc => *action = Some(WriteAction::RefreshWifi),
             NdefRecordType::BluetoothOob => *action = Some(WriteAction::RefreshBt),
+            NdefRecordType::Application => *action = Some(WriteAction::FetchPhoneApps),
+            NdefRecordType::Phone
+            | NdefRecordType::Sms
+            | NdefRecordType::Vcard
+            | NdefRecordType::Emergency
+            | NdefRecordType::Email => *action = Some(WriteAction::FetchPhoneContacts),
             _ => {}
         }
     }
@@ -2107,52 +2366,318 @@ fn render_right_picker(
                 });
         }
         NdefRecordType::Application => {
-            let play_in_id = ui.make_persistent_id(("nb_wp_play_in", pass_tag));
-            let phone_app_s_id = ui.make_persistent_id(("nb_wp_papp_s", pass_tag));
-            let (play_val, busy, status_msg, show_phone, phone_apps, phone_loading, query) = {
+            if app_link_mode {
+                let play_in_id = ui.make_persistent_id(("nb_wp_play_in", pass_tag));
+                let (play_val, busy, status_msg) = {
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                    let w = &mut g.tools_write;
+                    let row_w = ui.available_width();
+                    let (row_r, _) = ui.allocate_exact_size(Vec2::new(row_w, 30.0), Sense::hover());
+                    let input_r = Rect::from_min_size(row_r.min, Vec2::new((row_w - 40.0).max(80.0), 30.0));
+                    let btn_r = Rect::from_min_size(Pos2::new(input_r.max.x + 8.0, row_r.min.y), Vec2::new(32.0, 30.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(input_r), |ui| {
+                        render_centered_singleline(
+                            ui,
+                            pal,
+                            &mut w.play_input,
+                            input_r.size(),
+                            &play_ph,
+                            play_in_id,
+                            None,
+                        );
+                    });
+                    let bresp = ui.interact(
+                        btn_r,
+                        ui.make_persistent_id(("nb_wp_play_go", pass_tag)),
+                        if !w.play_busy { Sense::click() } else { Sense::hover() },
+                    );
+                    ui.painter().rect(
+                        btn_r,
+                        CornerRadius::same(8),
+                        if w.play_busy {
+                            pal.surface_elevated
+                        } else if bresp.hovered() {
+                            Color32::from_rgb(
+                                pal.accent.r().saturating_add(16),
+                                pal.accent.g().saturating_add(16),
+                                pal.accent.b().saturating_add(16),
+                            )
+                        } else {
+                            pal.accent
+                        },
+                        Stroke::new(1.0, if w.play_busy { pal.outline } else { pal.accent }),
+                        StrokeKind::Inside,
+                    );
+                    paint_glyph(
+                        ui.painter(),
+                        btn_r.center(),
+                        if w.play_busy { glyph::REFRESH } else { glyph::SEARCH },
+                        16.0,
+                        if w.play_busy { pal.on_surface_muted } else { pal.on_accent },
+                    );
+                    let pv = w.play_input.clone();
+                    let clicked = !w.play_busy && bresp.clicked();
+                    let st = w.play_status.clone();
+                    let busy = w.play_busy;
+                    if clicked {
+                        *action = Some(WriteAction::LookupPlayStore(pv.clone()));
+                    }
+                    (pv, busy, st)
+                };
+                let _ = (play_val, &play_lbl);
+                if busy {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&scanning_lbl).size(11.5).color(pal.on_surface_muted));
+                }
+                if let Some(st) = status_msg {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(st).size(11.5).color(pal.red_disconnect));
+                }
+            } else {
+                let app_s_id = ui.make_persistent_id(("nb_wp_app_s", pass_tag));
+                let (query, cached_apps, apps_loading) = {
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                    let q = &mut g.tools_write.picker_search;
+                    render_search_box(ui, pal, q, &search_ph, app_s_id);
+                    let w = &g.tools_write;
+                    (
+                        w.picker_search.trim().to_ascii_lowercase(),
+                        w.phone_apps.clone(),
+                        w.phone_apps_loading,
+                    )
+                };
+                ui.add_space(6.0);
+                let bw = ui.available_width();
+                let (pbr, pbresp) = ui.allocate_exact_size(
+                    Vec2::new(bw, 30.0),
+                    if sync_ready { Sense::click() } else { Sense::hover() },
+                );
+                paint_sync_feature_btn(
+                    ui.painter(),
+                    pbr,
+                    pal,
+                    SyncFeatureBtnState {
+                        enabled: sync_ready,
+                        active: apps_loading,
+                        hovered: pbresp.hovered(),
+                    },
+                    if sync_ready { glyph::SMARTPHONE } else { glyph::PHONELINK_OFF },
+                    if apps_loading {
+                        &scanning_lbl
+                    } else if sync_ready {
+                        &apps_phone_lbl
+                    } else {
+                        &apps_offline_lbl
+                    },
+                );
+                if sync_ready && !apps_loading && pbresp.clicked() {
+                    *action = Some(WriteAction::FetchPhoneApps);
+                }
+                if !sync_ready && !cached_apps.is_empty() {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{} ({})", app_cached_lbl, cached_apps.len()))
+                                .font(semibold(11.0))
+                                .color(pal.accent_on_soft),
+                        );
+                    });
+                }
+                ui.add_space(6.0);
+
+                let ctx = ui.ctx().clone();
+                let show_by_link = query.is_empty()
+                    || app_by_link_lbl.to_ascii_lowercase().contains(&query)
+                    || app_by_link_sub.to_ascii_lowercase().contains(&query)
+                    || "play".contains(&query)
+                    || "link".contains(&query);
+
+                ScrollArea::vertical()
+                    .id_salt(("nb_wp_apps_scroll", pass_tag))
+                    .max_height(ui.available_height().max(80.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut count = 0;
+                        if show_by_link {
+                            count += 1;
+                            let rw = ui.available_width();
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 44.0), Sense::click());
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(8),
+                                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                                StrokeKind::Inside,
+                            );
+                            let ic_box = Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(28.0));
+                            ui.painter().rect_filled(ic_box, CornerRadius::same(7), pal.accent_soft);
+                            paint_glyph(ui.painter(), ic_box.center(), glyph::LINK, 16.0, pal.accent_on_soft);
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 44.0, r.min.y + 7.0),
+                                egui::Align2::LEFT_TOP,
+                                &app_by_link_lbl,
+                                semibold(12.2),
+                                pal.on_surface,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 44.0, r.min.y + 23.0),
+                                egui::Align2::LEFT_TOP,
+                                ellipsize(&app_by_link_sub, (rw - 72.0).max(60.0), 10.5),
+                                FontId::proportional(10.5),
+                                pal.on_surface_muted,
+                            );
+                            paint_glyph(
+                                ui.painter(),
+                                Pos2::new(r.max.x - 16.0, r.center().y),
+                                glyph::CHEVRON_RIGHT,
+                                15.0,
+                                pal.on_surface_muted,
+                            );
+                            if resp.clicked() {
+                                *action = Some(WriteAction::SetAppLinkMode(true));
+                            }
+                            ui.add_space(6.0);
+                        }
+
+                        let fallback_apps = [
+                            ("NFC Bridge", "com.nfcbridge.lite"),
+                            ("NFC Bridge Tools", "com.nfcbridge.tools"),
+                            ("WhatsApp", "com.whatsapp"),
+                            ("Spotify", "com.spotify.music"),
+                            ("YouTube", "com.google.android.youtube"),
+                            ("Google Maps", "com.google.android.apps.maps"),
+                        ];
+                        let items: Vec<RemoteAppEntry> = if !cached_apps.is_empty() {
+                            cached_apps
+                        } else {
+                            fallback_apps
+                                .iter()
+                                .map(|(n, p)| RemoteAppEntry {
+                                    name: (*n).to_string(),
+                                    pkg: (*p).to_string(),
+                                    icon_rgba_b64: String::new(),
+                                })
+                                .collect()
+                        };
+
+                        for app in &items {
+                            if !query.is_empty()
+                                && !app.name.to_ascii_lowercase().contains(&query)
+                                && !app.pkg.to_ascii_lowercase().contains(&query)
+                            {
+                                continue;
+                            }
+                            count += 1;
+                            let rw = ui.available_width();
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 44.0), Sense::click());
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(8),
+                                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                                StrokeKind::Inside,
+                            );
+                            let ic_box = Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(28.0));
+                            let mut painted_icon = false;
+                            if !app.icon_rgba_b64.is_empty() {
+                                let tex_opt = {
+                                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                                    let w = &mut g.tools_write;
+                                    if let Some(t) = w.app_icon_textures.get(&app.pkg) {
+                                        Some(t.clone())
+                                    } else if let Some(rgba) = decode_base64(&app.icon_rgba_b64) {
+                                        if rgba.len() == 24 * 24 * 4 {
+                                            let img = ColorImage::from_rgba_unmultiplied([24, 24], &rgba);
+                                            let tex = ctx.load_texture(
+                                                format!("nb_app_ico_{}", app.pkg),
+                                                img,
+                                                TextureOptions::LINEAR,
+                                            );
+                                            w.app_icon_textures.insert(app.pkg.clone(), tex.clone());
+                                            Some(tex)
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                };
+                                if let Some(tex) = tex_opt {
+                                    ui.painter().image(
+                                        tex.id(),
+                                        Rect::from_center_size(ic_box.center(), Vec2::splat(26.0)),
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                    painted_icon = true;
+                                }
+                            }
+                            if !painted_icon {
+                                ui.painter().rect_filled(ic_box, CornerRadius::same(7), pal.accent_soft);
+                                paint_glyph(ui.painter(), ic_box.center(), glyph::APPS, 16.0, pal.accent_on_soft);
+                            }
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 44.0, r.min.y + 7.0),
+                                egui::Align2::LEFT_TOP,
+                                ellipsize(&app.name, (rw - 56.0).max(60.0), 12.0),
+                                semibold(12.0),
+                                pal.on_surface,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 44.0, r.min.y + 23.0),
+                                egui::Align2::LEFT_TOP,
+                                ellipsize(&app.pkg, (rw - 56.0).max(60.0), 10.3),
+                                FontId::monospace(10.3),
+                                pal.on_surface_muted,
+                            );
+                            if resp.clicked() {
+                                *action = Some(WriteAction::ApplyPreset {
+                                    field: "package",
+                                    value: app.pkg.clone(),
+                                    extra: None,
+                                });
+                            }
+                            ui.add_space(4.0);
+                        }
+                        if count == 0 {
+                            ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                        }
+                    });
+            }
+        }
+        NdefRecordType::Phone
+        | NdefRecordType::Sms
+        | NdefRecordType::Vcard
+        | NdefRecordType::Emergency
+        | NdefRecordType::Email => {
+            let ct_s_id = ui.make_persistent_id(("nb_wp_ct_s", pass_tag));
+            let bw = ui.available_width();
+            let (
+                phone_contacts,
+                phone_loading,
+                perm_missing,
+                google_contacts,
+                google_loading,
+                google_err,
+                google_setup_open,
+                query,
+            ) = {
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 let w = &mut g.tools_write;
-                render_centered_singleline(
-                    ui,
-                    pal,
-                    &mut w.play_input,
-                    Vec2::new(ui.available_width(), 30.0),
-                    &play_ph,
-                    play_in_id,
-                    None,
-                );
                 (
-                    w.play_input.clone(),
-                    w.play_busy,
-                    w.play_status.clone(),
-                    w.app_picker_show_phone,
-                    w.phone_apps.clone(),
-                    w.phone_apps_loading,
+                    w.phone_contacts.clone(),
+                    w.phone_contacts_loading,
+                    w.phone_contacts_perm_missing,
+                    w.google_contacts.clone(),
+                    w.google_contacts_loading,
+                    w.google_contacts_error.clone(),
+                    w.google_setup_open,
                     w.picker_search.trim().to_ascii_lowercase(),
                 )
             };
-            ui.add_space(6.0);
-            let bw = ui.available_width();
-            let (br, bresp) = ui.allocate_exact_size(
-                Vec2::new(bw, 32.0),
-                if !busy { Sense::click() } else { Sense::hover() },
-            );
-            paint_centered_btn(
-                ui.painter(),
-                br,
-                pal,
-                !busy,
-                bresp.hovered(),
-                Some(glyph::SEARCH),
-                if busy { &scanning_lbl } else { &play_lbl },
-            );
-            if !busy && bresp.clicked() {
-                *action = Some(WriteAction::LookupPlayStore(play_val));
-            }
 
-            ui.add_space(6.0);
             let (pbr, pbresp) = ui.allocate_exact_size(
-                Vec2::new(bw, 32.0),
+                Vec2::new(bw, 30.0),
                 if sync_ready { Sense::click() } else { Sense::hover() },
             );
             paint_sync_feature_btn(
@@ -2161,176 +2686,229 @@ fn render_right_picker(
                 pal,
                 SyncFeatureBtnState {
                     enabled: sync_ready,
-                    active: show_phone,
+                    active: phone_loading,
                     hovered: pbresp.hovered(),
                 },
                 if sync_ready { glyph::SMARTPHONE } else { glyph::PHONELINK_OFF },
-                if sync_ready { &apps_phone_lbl } else { &apps_offline_lbl },
-            );
-            if sync_ready && pbresp.clicked() {
-                if show_phone {
-                    *action = Some(WriteAction::ToggleAppPhoneList(false));
+                if phone_loading {
+                    &scanning_lbl
+                } else if sync_ready {
+                    &contacts_phone_lbl
                 } else {
-                    *action = Some(WriteAction::FetchPhoneApps);
-                }
-            }
-            if !sync_ready {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(&offline_hint_lbl)
-                        .size(10.8)
-                        .color(pal.on_surface_muted),
-                );
-            }
-            if let Some(st) = status_msg {
-                ui.add_space(6.0);
-                ui.label(RichText::new(st).size(11.5).color(pal.amber_pause));
+                    &contacts_phone_off
+                },
+            );
+            if sync_ready && !phone_loading && pbresp.clicked() {
+                *action = Some(WriteAction::FetchPhoneContacts);
             }
 
-            ui.add_space(8.0);
-            if show_phone && sync_ready {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&apps_phone_lbl)
-                            .font(semibold(11.5))
-                            .color(pal.accent_on_soft),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-                        paint_glyph(
-                            ui.painter(),
-                            rr.center(),
-                            glyph::REFRESH,
-                            14.0,
-                            if rresp.hovered() { pal.accent } else { pal.on_surface_muted },
-                        );
-                        if rresp.clicked() {
-                            *action = Some(WriteAction::FetchPhoneApps);
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                {
-                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
-                    render_search_box(ui, pal, &mut g.tools_write.picker_search, &search_ph, phone_app_s_id);
-                }
-                ui.add_space(6.0);
-                if phone_loading {
-                    ui.label(RichText::new(&scanning_lbl).size(12.0).color(pal.on_surface_muted));
-                } else {
-                    ScrollArea::vertical()
-                        .id_salt(("nb_wp_papps_scroll", pass_tag))
-                        .max_height(ui.available_height().max(60.0))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let mut any = false;
-                            for app in &phone_apps {
-                                if !query.is_empty()
-                                    && !app.name.to_ascii_lowercase().contains(&query)
-                                    && !app.pkg.to_ascii_lowercase().contains(&query)
-                                {
-                                    continue;
-                                }
-                                any = true;
-                                let rw = ui.available_width();
-                                let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 40.0), Sense::click());
-                                ui.painter().rect(
-                                    r,
-                                    CornerRadius::same(8),
-                                    if resp.hovered() { pal.surface_elevated } else { pal.surface },
-                                    Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
-                                    StrokeKind::Inside,
-                                );
-                                paint_glyph(
-                                    ui.painter(),
-                                    Pos2::new(r.min.x + 17.0, r.center().y),
-                                    glyph::APPS,
-                                    15.0,
-                                    pal.accent_on_soft,
-                                );
-                                ui.painter().text(
-                                    Pos2::new(r.min.x + 34.0, r.min.y + 6.0),
-                                    egui::Align2::LEFT_TOP,
-                                    &app.name,
-                                    semibold(12.0),
-                                    pal.on_surface,
-                                );
-                                ui.painter().text(
-                                    Pos2::new(r.min.x + 34.0, r.min.y + 22.0),
-                                    egui::Align2::LEFT_TOP,
-                                    &app.pkg,
-                                    FontId::monospace(10.3),
-                                    pal.on_surface_muted,
-                                );
-                                if resp.clicked() {
-                                    *action = Some(WriteAction::ApplyPreset {
-                                        field: "package",
-                                        value: app.pkg.clone(),
-                                        extra: None,
-                                    });
-                                }
-                                ui.add_space(4.0);
-                            }
-                            if !any {
-                                ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
-                            }
-                        });
-                }
-            } else {
-                ui.label(
-                    RichText::new(if snap.lang_is_es { "Apps frecuentes" } else { "Common apps" })
-                        .font(semibold(11.5))
-                        .color(pal.accent_on_soft),
+            ui.add_space(6.0);
+            let setup_btn_w = 30.0;
+            let setup_gap = 6.0;
+            let main_gw = (bw - setup_btn_w - setup_gap).max(120.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (gbr, gbresp) = ui.allocate_exact_size(
+                    Vec2::new(main_gw, 30.0),
+                    if !google_loading { Sense::click() } else { Sense::hover() },
                 );
-                ui.add_space(4.0);
-                let apps = [
-                    ("NFC Bridge", "com.nfcbridge.lite"),
-                    ("NFC Bridge Tools", "com.nfcbridge.tools"),
-                    ("WhatsApp", "com.whatsapp"),
-                    ("Spotify", "com.spotify.music"),
-                    ("YouTube", "com.google.android.youtube"),
-                    ("Google Maps", "com.google.android.apps.maps"),
-                ];
-                ScrollArea::vertical()
-                    .id_salt(("nb_wp_apps_scroll", pass_tag))
-                    .max_height(ui.available_height().max(60.0))
-                    .auto_shrink([false, false])
+                paint_sync_feature_btn(
+                    ui.painter(),
+                    gbr,
+                    pal,
+                    SyncFeatureBtnState {
+                        enabled: !google_loading,
+                        active: !google_contacts.is_empty(),
+                        hovered: gbresp.hovered(),
+                    },
+                    glyph::CONTACTS,
+                    if google_loading { &scanning_lbl } else { &contacts_google_lbl },
+                );
+                if !google_loading && gbresp.clicked() {
+                    *action = Some(WriteAction::ConnectGoogleContacts);
+                }
+                ui.add_space(setup_gap);
+                let (sr, sresp) = ui.allocate_exact_size(Vec2::new(setup_btn_w, 30.0), Sense::click());
+                ui.painter().rect(
+                    sr,
+                    CornerRadius::same(8),
+                    if google_setup_open {
+                        pal.accent_soft
+                    } else if sresp.hovered() {
+                        pal.surface_elevated
+                    } else {
+                        pal.surface
+                    },
+                    Stroke::new(
+                        1.0,
+                        if google_setup_open || sresp.hovered() {
+                            pal.accent_border
+                        } else {
+                            pal.outline
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                paint_glyph(
+                    ui.painter(),
+                    sr.center(),
+                    glyph::SETTINGS,
+                    15.0,
+                    if google_setup_open {
+                        pal.accent_on_soft
+                    } else {
+                        pal.on_surface_muted
+                    },
+                );
+                if sresp.clicked() {
+                    *action = Some(WriteAction::ToggleGoogleSetup);
+                }
+            });
+
+            if google_setup_open {
+                ui.add_space(6.0);
+                let gid_id = ui.make_persistent_id(("nb_wp_gid", pass_tag));
+                let gsec_id = ui.make_persistent_id(("nb_wp_gsec", pass_tag));
+                let cw = ui.available_width();
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let w = &mut g.tools_write;
+                egui::Frame::new()
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0, pal.outline))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        for (name, pkg) in apps {
-                            let rw = ui.available_width();
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 38.0), Sense::click());
-                            ui.painter().rect(
-                                r,
-                                CornerRadius::same(8),
-                                if resp.hovered() { pal.surface_elevated } else { pal.surface },
-                                Stroke::new(1.0, pal.outline),
-                                StrokeKind::Inside,
-                            );
-                            ui.painter().text(
-                                Pos2::new(r.min.x + 12.0, r.min.y + 6.0),
-                                egui::Align2::LEFT_TOP,
-                                name,
-                                semibold(12.0),
-                                pal.on_surface,
-                            );
-                            ui.painter().text(
-                                Pos2::new(r.min.x + 12.0, r.min.y + 21.0),
-                                egui::Align2::LEFT_TOP,
-                                pkg,
-                                FontId::monospace(10.3),
-                                pal.on_surface_muted,
-                            );
-                            if resp.clicked() {
-                                *action = Some(WriteAction::ApplyPreset {
-                                    field: "package",
-                                    value: pkg.to_string(),
-                                    extra: None,
-                                });
-                            }
-                            ui.add_space(4.0);
+                        let iw = (cw - 22.0).max(120.0);
+                        ui.label(RichText::new(&contacts_gid_lbl).font(semibold(11.0)).color(pal.on_surface_muted));
+                        ui.add_space(3.0);
+                        render_centered_singleline(ui, pal, &mut w.google_client_id_input, Vec2::new(iw, 28.0), "123456-xxx.apps.googleusercontent.com", gid_id, None);
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(&contacts_gsec_lbl).font(semibold(11.0)).color(pal.on_surface_muted));
+                        ui.add_space(3.0);
+                        render_centered_singleline(ui, pal, &mut w.google_client_secret_input, Vec2::new(iw, 28.0), "GOCSPX-...", gsec_id, None);
+                        ui.add_space(8.0);
+                        let (ab_r, ab_resp) = ui.allocate_exact_size(Vec2::new(iw, 28.0), Sense::click());
+                        paint_centered_btn(ui.painter(), ab_r, pal, true, ab_resp.hovered(), Some(glyph::OPEN_IN_NEW), &contacts_gbtn_lbl);
+                        if ab_resp.clicked() {
+                            *action = Some(WriteAction::ConnectGoogleContacts);
                         }
                     });
             }
+
+            if perm_missing {
+                ui.add_space(5.0);
+                ui.label(RichText::new(&contacts_perm_lbl).size(11.2).color(pal.amber_pause));
+            }
+            if let Some(err) = google_err {
+                ui.add_space(5.0);
+                ui.label(RichText::new(err).size(11.0).color(pal.amber_pause));
+            }
+
+            ui.add_space(5.0);
+            ui.label(RichText::new(&contacts_mem_note).size(10.5).color(pal.on_surface_muted));
+            ui.add_space(5.0);
+            {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                render_search_box(ui, pal, &mut g.tools_write.picker_search, &contacts_search_ph, ct_s_id);
+            }
+            ui.add_space(6.0);
+
+            let mut merged: Vec<(&'static str, RemoteContactEntry)> = Vec::new();
+            for c in phone_contacts {
+                merged.push(("Sync", c));
+            }
+            for c in google_contacts {
+                merged.push(("Google", c));
+            }
+            ScrollArea::vertical()
+                .id_salt(("nb_wp_contacts_scroll", rtype, pass_tag))
+                .max_height(ui.available_height().max(60.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut any = false;
+                    for (src, c) in merged {
+                        let keep_for_type = match rtype {
+                            NdefRecordType::Email => !c.email.trim().is_empty(),
+                            NdefRecordType::Phone | NdefRecordType::Sms | NdefRecordType::Emergency => {
+                                !c.phone.trim().is_empty()
+                            }
+                            _ => !c.name.trim().is_empty() || !c.phone.trim().is_empty() || !c.email.trim().is_empty(),
+                        };
+                        if !keep_for_type {
+                            continue;
+                        }
+                        if !query.is_empty()
+                            && !c.name.to_ascii_lowercase().contains(&query)
+                            && !c.phone.to_ascii_lowercase().contains(&query)
+                            && !c.email.to_ascii_lowercase().contains(&query)
+                            && !c.org.to_ascii_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        any = true;
+                        let rw = ui.available_width();
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 42.0), Sense::click());
+                        ui.painter().rect(
+                            r,
+                            CornerRadius::same(8),
+                            if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                            Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                            StrokeKind::Inside,
+                        );
+                        let ic_c = Pos2::new(r.min.x + 20.0, r.center().y);
+                        ui.painter().circle_filled(ic_c, 12.0, pal.accent_soft);
+                        let sym = match rtype {
+                            NdefRecordType::Email => glyph::ALTERNATE_EMAIL,
+                            NdefRecordType::Phone | NdefRecordType::Sms | NdefRecordType::Emergency => glyph::PHONE,
+                            _ => glyph::PERSON,
+                        };
+                        paint_glyph(ui.painter(), ic_c, sym, 13.5, pal.accent_on_soft);
+                        let primary = if !c.name.trim().is_empty() {
+                            c.name.clone()
+                        } else if !c.phone.trim().is_empty() {
+                            c.phone.clone()
+                        } else {
+                            c.email.clone()
+                        };
+                        let sub = match rtype {
+                            NdefRecordType::Email => format!("{} · {}", c.email, src),
+                            NdefRecordType::Phone | NdefRecordType::Sms | NdefRecordType::Emergency => {
+                                format!("{} · {}", c.phone, src)
+                            }
+                            _ => {
+                                let detail = if !c.phone.is_empty() {
+                                    c.phone.as_str()
+                                } else if !c.email.is_empty() {
+                                    c.email.as_str()
+                                } else {
+                                    c.org.as_str()
+                                };
+                                if detail.is_empty() { src.to_string() } else { format!("{detail} · {src}") }
+                            }
+                        };
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 38.0, r.min.y + 6.0),
+                            egui::Align2::LEFT_TOP,
+                            ellipsize(&primary, (rw - 48.0).max(60.0), 12.0),
+                            semibold(12.0),
+                            pal.on_surface,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 38.0, r.min.y + 22.0),
+                            egui::Align2::LEFT_TOP,
+                            ellipsize(&sub, (rw - 48.0).max(60.0), 10.4),
+                            FontId::proportional(10.4),
+                            pal.on_surface_muted,
+                        );
+                        if resp.clicked() {
+                            *action = Some(WriteAction::ApplyContact(c));
+                        }
+                        ui.add_space(4.0);
+                    }
+                    if !any && !phone_loading && !google_loading {
+                        ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                    }
+                });
         }
         NdefRecordType::WifiWsc => {
             let wifi_s_id = ui.make_persistent_id(("nb_wp_wifi_s", pass_tag));
@@ -2833,7 +3411,7 @@ fn render_right_color_picker(
     ui.allocate_rect(avail_rect, Sense::hover());
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.set_clip_rect(body_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
         let ctx = ui.ctx().clone();
         let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut g.tools_write;
@@ -2988,7 +3566,7 @@ fn render_right_color_picker(
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-        ui.set_clip_rect(footer_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
         ui.spacing_mut().item_spacing.y = 0.0;
         let full_w = ui.available_width();
         let gap = 8.0;
@@ -3072,7 +3650,7 @@ fn render_right_write_progress(
     ui.allocate_rect(avail_rect, Sense::hover());
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.set_clip_rect(body_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
         let pill_txt = format!("{rec_count} NDEF · {total_bytes} bytes");
         let pill_gal = ui.painter().layout_no_wrap(pill_txt, semibold(11.2), pal.on_surface_muted);
         let pill_w = pill_gal.size().x + 20.0;
@@ -3197,7 +3775,7 @@ fn render_right_write_progress(
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-        ui.set_clip_rect(footer_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
         ui.spacing_mut().item_spacing.y = 0.0;
         let full_w = ui.available_width();
         ui.add_space(6.0);
@@ -3277,6 +3855,374 @@ fn paint_sync_feature_btn(
     paint_glyph(painter, Pos2::new(sx + ic_w * 0.5, rect.center().y), icon_ch, ic_w, fg);
     let dy = cap_center_offset_y(painter, &font);
     painter.galley(Pos2::new(sx + ic_w + gap, rect.center().y - dy), gal, fg);
+}
+
+fn render_right_filament_tags_picker(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, search_ph, clear_lbl, apply_base, empty_lbl, sel_count) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.t("tools_write_tags_title").to_string(),
+            g.t("tools_write_search_presets").to_string(),
+            g.t("tools_write_clear_sel").to_string(),
+            g.t("tools_write_color_apply").to_string(),
+            g.t("tools_write_no_results").to_string(),
+            g.tools_write.filament_selected_items.len(),
+        )
+    };
+    let back_id = ui.make_persistent_id(("nb_wtags_back", pass_tag));
+    if render_nav_header(ui, pal, &title, back_id, None) {
+        *action = Some(WriteAction::BackToRecordForm);
+    }
+    ui.add_space(8.0);
+    let search_id = ui.make_persistent_id(("nb_wtags_s", pass_tag));
+    {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let q = &mut g.tools_write.filament_tags_search;
+        render_search_box(ui, pal, q, &search_ph, search_id);
+    }
+    ui.add_space(8.0);
+
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 42.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 60.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 40.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &mut g.tools_write;
+        let query = w.filament_tags_search.trim().to_ascii_lowercase();
+
+        ScrollArea::vertical()
+            .id_salt(("nb_wtags_scroll", pass_tag))
+            .max_height(body_rect.height().max(60.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let mut any = false;
+                let row_w = (ui.available_width() - 2.0).max(160.0);
+                for cat in OPEN_PRINT_TAG_CATEGORIES {
+                    let cat_title = cat.title(snap.lang_is_es);
+                    let title_match = !query.is_empty() && cat_title.to_ascii_lowercase().contains(&query);
+                    let matching: Vec<&'static str> = cat
+                        .tags
+                        .iter()
+                        .copied()
+                        .filter(|t| query.is_empty() || title_match || t.to_ascii_lowercase().contains(&query))
+                        .collect();
+                    if matching.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    let collapsed = query.is_empty() && w.filament_collapsed_cats.contains(cat.id);
+                    let sel_in_cat = cat
+                        .tags
+                        .iter()
+                        .filter(|t| w.filament_selected_items.contains(**t))
+                        .count();
+
+                    egui::Frame::NONE
+                        .fill(pal.surface)
+                        .stroke(Stroke::new(1.0, pal.outline))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width((row_w - 22.0).max(120.0));
+                            let (hr, hresp) = ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(), 26.0),
+                                Sense::click(),
+                            );
+                            let chev = if collapsed {
+                                glyph::KEYBOARD_ARROW_DOWN
+                            } else {
+                                glyph::KEYBOARD_ARROW_UP
+                            };
+                            let chev_col = if hresp.hovered() { pal.on_surface } else { pal.on_surface_muted };
+                            paint_glyph(ui.painter(), Pos2::new(hr.max.x - 10.0, hr.center().y), chev, 18.0, chev_col);
+
+                            let mut badge_w = 0.0;
+                            if sel_in_cat > 0 {
+                                let cnt_str = sel_in_cat.to_string();
+                                let bfont = semibold(10.5);
+                                let bgal = ui.painter().layout_no_wrap(cnt_str.clone(), bfont.clone(), pal.accent_on_soft);
+                                let bw = (bgal.size().x + 12.0).max(20.0);
+                                let br = Rect::from_center_size(
+                                    Pos2::new(hr.max.x - 26.0 - bw * 0.5, hr.center().y),
+                                    Vec2::new(bw, 18.0),
+                                );
+                                ui.painter().rect_filled(br, CornerRadius::same(9), pal.accent_soft);
+                                let bdy = cap_center_offset_y(ui.painter(), &bfont);
+                                ui.painter().galley(
+                                    Pos2::new(br.center().x - bgal.size().x * 0.5, br.center().y - bdy),
+                                    bgal,
+                                    pal.accent_on_soft,
+                                );
+                                badge_w = bw + 8.0;
+                            }
+
+                            let tfont = semibold(12.2);
+                            let tmax_w = (hr.width() - 30.0 - badge_w).max(60.0);
+                            let tgal = ui.painter().layout_no_wrap(
+                                ellipsize(cat_title, tmax_w, 12.2),
+                                tfont.clone(),
+                                pal.on_surface,
+                            );
+                            let tdy = cap_center_offset_y(ui.painter(), &tfont);
+                            ui.painter().galley(
+                                Pos2::new(hr.min.x + 2.0, hr.center().y - tdy),
+                                tgal,
+                                pal.on_surface,
+                            );
+
+                            if hresp.clicked() && query.is_empty() {
+                                if collapsed {
+                                    w.filament_collapsed_cats.remove(cat.id);
+                                } else {
+                                    w.filament_collapsed_cats.insert(cat.id.to_string());
+                                }
+                            }
+
+                            if !collapsed {
+                                ui.add_space(4.0);
+                                ui.painter().line_segment(
+                                    [Pos2::new(hr.min.x, ui.cursor().min.y), Pos2::new(hr.max.x, ui.cursor().min.y)],
+                                    Stroke::new(1.0, pal.outline),
+                                );
+                                ui.add_space(4.0);
+                                for tag in matching {
+                                    let is_sel = w.filament_selected_items.contains(tag);
+                                    let mut toggled = false;
+                                    ui.horizontal(|ui| {
+                                        let lw = (ui.available_width() - 48.0).max(80.0);
+                                        let (lr, lresp) = ui.allocate_exact_size(Vec2::new(lw, 28.0), Sense::click());
+                                        let lfont = FontId::proportional(12.0);
+                                        let lcol = if is_sel { pal.on_surface } else { pal.on_surface_muted };
+                                        let lgal = ui.painter().layout_no_wrap(
+                                            ellipsize(tag, lw - 6.0, 12.0),
+                                            lfont.clone(),
+                                            lcol,
+                                        );
+                                        let ldy = cap_center_offset_y(ui.painter(), &lfont);
+                                        ui.painter().galley(
+                                            Pos2::new(lr.min.x + 2.0, lr.center().y - ldy),
+                                            lgal,
+                                            lcol,
+                                        );
+                                        if lresp.clicked() {
+                                            toggled = true;
+                                        }
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if toggle_switch(ui, pal, is_sel, tag) {
+                                                toggled = true;
+                                            }
+                                        });
+                                    });
+                                    if toggled {
+                                        if is_sel {
+                                            w.filament_selected_items.remove(tag);
+                                        } else {
+                                            w.filament_selected_items.insert(tag.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    ui.add_space(8.0);
+                }
+
+                if !any {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(empty_lbl)
+                                .size(12.0)
+                                .color(pal.on_surface_muted),
+                        );
+                    });
+                }
+            });
+    });
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let full_w = ui.available_width();
+        let gap = 8.0;
+        let half_w = ((full_w - gap) * 0.5).max(80.0);
+        ui.add_space(6.0);
+        let apply_lbl = if sel_count > 0 {
+            format!("{apply_base} ({sel_count})")
+        } else {
+            apply_base
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), Some(glyph::DELETE_SWEEP), &clear_lbl);
+            if cresp.clicked() {
+                *action = Some(WriteAction::ClearFilamentSelection);
+            }
+            ui.add_space(gap);
+            let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), sr, pal, true, sresp.hovered(), Some(glyph::CHECK), &apply_lbl);
+            if sresp.clicked() {
+                *action = Some(WriteAction::ApplyFilamentTags);
+            }
+        });
+    });
+}
+
+fn render_right_filament_certs_picker(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    _snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, clear_lbl, apply_base, sel_count) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.t("tools_write_certs_title").to_string(),
+            g.t("tools_write_clear_sel").to_string(),
+            g.t("tools_write_color_apply").to_string(),
+            g.tools_write.filament_selected_items.len(),
+        )
+    };
+    let back_id = ui.make_persistent_id(("nb_wcerts_back", pass_tag));
+    if render_nav_header(ui, pal, &title, back_id, None) {
+        *action = Some(WriteAction::BackToRecordForm);
+    }
+    ui.add_space(8.0);
+
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 42.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 60.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 40.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &mut g.tools_write;
+
+        ScrollArea::vertical()
+            .id_salt(("nb_wcerts_scroll", pass_tag))
+            .max_height(body_rect.height().max(60.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let row_w = (ui.available_width() - 2.0).max(160.0);
+                egui::Frame::NONE
+                    .fill(pal.surface)
+                    .stroke(Stroke::new(1.0, pal.outline))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width((row_w - 22.0).max(120.0));
+                        for (idx, cert) in OPEN_PRINT_TAG_CERTS.iter().enumerate() {
+                            if idx > 0 {
+                                ui.add_space(4.0);
+                                let y = ui.cursor().min.y;
+                                let x0 = ui.cursor().min.x;
+                                ui.painter().line_segment(
+                                    [Pos2::new(x0, y), Pos2::new(x0 + ui.available_width(), y)],
+                                    Stroke::new(1.0, pal.outline),
+                                );
+                                ui.add_space(4.0);
+                            }
+                            let is_sel = w.filament_selected_items.contains(*cert);
+                            let mut toggled = false;
+                            ui.horizontal(|ui| {
+                                let lw = (ui.available_width() - 48.0).max(80.0);
+                                let (lr, lresp) = ui.allocate_exact_size(Vec2::new(lw, 32.0), Sense::click());
+                                paint_glyph(
+                                    ui.painter(),
+                                    Pos2::new(lr.min.x + 10.0, lr.center().y),
+                                    glyph::VERIFIED,
+                                    16.0,
+                                    if is_sel { pal.accent_on_soft } else { pal.on_surface_muted },
+                                );
+                                let lfont = semibold(12.4);
+                                let lgal = ui.painter().layout_no_wrap(
+                                    (*cert).to_string(),
+                                    lfont.clone(),
+                                    pal.on_surface,
+                                );
+                                let ldy = cap_center_offset_y(ui.painter(), &lfont);
+                                ui.painter().galley(
+                                    Pos2::new(lr.min.x + 26.0, lr.center().y - ldy),
+                                    lgal,
+                                    pal.on_surface,
+                                );
+                                if lresp.clicked() {
+                                    toggled = true;
+                                }
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if toggle_switch(ui, pal, is_sel, cert) {
+                                        toggled = true;
+                                    }
+                                });
+                            });
+                            if toggled {
+                                if is_sel {
+                                    w.filament_selected_items.remove(*cert);
+                                } else {
+                                    w.filament_selected_items.insert((*cert).to_string());
+                                }
+                            }
+                        }
+                    });
+            });
+    });
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let full_w = ui.available_width();
+        let gap = 8.0;
+        let half_w = ((full_w - gap) * 0.5).max(80.0);
+        ui.add_space(6.0);
+        let apply_lbl = if sel_count > 0 {
+            format!("{apply_base} ({sel_count})")
+        } else {
+            apply_base
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), Some(glyph::DELETE_SWEEP), &clear_lbl);
+            if cresp.clicked() {
+                *action = Some(WriteAction::ClearFilamentSelection);
+            }
+            ui.add_space(gap);
+            let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), sr, pal, true, sresp.hovered(), Some(glyph::CHECK), &apply_lbl);
+            if sresp.clicked() {
+                *action = Some(WriteAction::ApplyFilamentCerts);
+            }
+        });
+    });
 }
 
 fn render_right_profiles(
@@ -3419,7 +4365,7 @@ fn render_right_save_profile(
     let sp_name_id = ui.make_persistent_id(("nb_wsp_name", pass_tag));
     let sp_notes_id = ui.make_persistent_id(("nb_wsp_notes", pass_tag));
     ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
-        ui.set_clip_rect(body_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
         let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut g.tools_write;
         let fw = (ui.available_width() - 4.0).max(100.0);
@@ -3439,7 +4385,7 @@ fn render_right_save_profile(
     });
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
-        ui.set_clip_rect(footer_rect);
+        ui.set_clip_rect(ui.clip_rect().intersect(footer_rect));
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
         let half = ((w - 8.0) * 0.5).max(80.0);
@@ -3543,28 +4489,69 @@ fn handle_write_action(
             g.tools_write.nav_right(WriteRightView::Queue, -1.0);
         }
         WriteAction::OpenPicker => {
-            let (rtype, need_wifi, need_bt, sink, c) = {
+            let sync_ready = snap.connected && snap.tools_sync_enabled && !snap.paused;
+            let (rtype, need_wifi, need_bt, need_apps, need_contacts, ipc, sink, c) = {
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 let w = &mut g.tools_write;
                 w.picker_search.clear();
-                w.app_picker_show_phone = false;
+                w.app_link_mode = false;
+                w.play_status = None;
                 w.file_picker_show_phone = false;
+                w.phone_contacts_perm_missing = false;
+                w.google_contacts_error = None;
+                w.google_setup_open = false;
                 let rtype = w.form_type;
                 let need_wifi = rtype == NdefRecordType::WifiWsc && !w.wifi_loaded_once && !w.wifi_loading;
                 let need_bt = rtype == NdefRecordType::BluetoothOob && !w.bt_loaded_once && !w.bt_loading;
+                let need_apps = rtype == NdefRecordType::Application
+                    && sync_ready
+                    && w.phone_apps.is_empty()
+                    && !w.phone_apps_loading;
+                let need_contacts = matches!(
+                    rtype,
+                    NdefRecordType::Phone
+                        | NdefRecordType::Sms
+                        | NdefRecordType::Vcard
+                        | NdefRecordType::Emergency
+                        | NdefRecordType::Email
+                ) && sync_ready
+                    && w.phone_contacts.is_empty()
+                    && !w.phone_contacts_loading;
                 if need_wifi {
                     w.wifi_loading = true;
                 }
                 if need_bt {
                     w.bt_loading = true;
                 }
+                if need_apps {
+                    w.phone_apps_loading = true;
+                }
+                if need_contacts {
+                    w.phone_contacts_loading = true;
+                }
                 w.nav_right(WriteRightView::Picker, 1.0);
-                (rtype, need_wifi, need_bt, w.async_updates.clone(), ctx.clone())
+                let updates = w.async_updates.clone();
+                (
+                    rtype,
+                    need_wifi,
+                    need_bt,
+                    need_apps,
+                    need_contacts,
+                    g.ipc.clone(),
+                    updates,
+                    ctx.clone(),
+                )
             };
             if need_wifi {
                 spawn_wifi_scan(sink.clone(), c.clone());
             } else if need_bt {
                 spawn_bt_scan(sink, c);
+            }
+            if need_apps {
+                let _ = ipc.request_remote_apps();
+            }
+            if need_contacts {
+                let _ = ipc.request_remote_contacts();
             }
             let _ = rtype;
         }
@@ -3603,6 +4590,58 @@ fn handle_write_action(
             }
             w.nav_right(WriteRightView::RecordForm, -1.0);
         }
+        WriteAction::OpenFilamentTagsPicker => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            let raw = w.form_fields.get("tags").cloned().unwrap_or_default();
+            w.filament_selected_items = raw
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            w.filament_tags_search.clear();
+            w.nav_right(WriteRightView::FilamentTagsPicker, 1.0);
+        }
+        WriteAction::ApplyFilamentTags => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            let ordered: Vec<&'static str> = OPEN_PRINT_TAG_CATEGORIES
+                .iter()
+                .flat_map(|c| c.tags.iter().copied())
+                .filter(|t| w.filament_selected_items.contains(*t))
+                .collect();
+            w.form_fields.insert("tags".to_string(), ordered.join(", "));
+            w.nav_right(WriteRightView::RecordForm, -1.0);
+        }
+        WriteAction::OpenFilamentCertsPicker => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            let raw = w.form_fields.get("certifications").cloned().unwrap_or_default();
+            w.filament_selected_items = raw
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect();
+            w.nav_right(WriteRightView::FilamentCertsPicker, 1.0);
+        }
+        WriteAction::ApplyFilamentCerts => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            let ordered: Vec<&'static str> = OPEN_PRINT_TAG_CERTS
+                .iter()
+                .copied()
+                .filter(|c| w.filament_selected_items.contains(*c))
+                .collect();
+            w.form_fields
+                .insert("certifications".to_string(), ordered.join(", "));
+            w.nav_right(WriteRightView::RecordForm, -1.0);
+        }
+        WriteAction::ClearFilamentSelection => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.filament_selected_items.clear();
+        }
         WriteAction::BackToRecordForm => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
@@ -3630,6 +4669,40 @@ fn handle_write_action(
             let w = &mut g.tools_write;
             w.form_fields.insert("mac".to_string(), bt.mac);
             w.form_fields.insert("name".to_string(), bt.name);
+            w.nav_right(WriteRightView::RecordForm, -1.0);
+        }
+        WriteAction::ApplyContact(contact) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            match w.form_type {
+                NdefRecordType::Phone | NdefRecordType::Sms => {
+                    if !contact.phone.trim().is_empty() {
+                        w.form_fields.insert("phone".to_string(), contact.phone);
+                    }
+                }
+                NdefRecordType::Email => {
+                    if !contact.email.trim().is_empty() {
+                        w.form_fields.insert("to".to_string(), contact.email);
+                    }
+                }
+                NdefRecordType::Emergency => {
+                    if !contact.name.trim().is_empty() {
+                        w.form_fields.insert("contactName".to_string(), contact.name);
+                    }
+                    if !contact.phone.trim().is_empty() {
+                        w.form_fields.insert("contactPhone".to_string(), contact.phone);
+                    }
+                }
+                NdefRecordType::Vcard => {
+                    w.form_fields.insert("name".to_string(), contact.name);
+                    w.form_fields.insert("org".to_string(), contact.org);
+                    w.form_fields.insert("phone".to_string(), contact.phone);
+                    w.form_fields.insert("email".to_string(), contact.email);
+                    w.form_fields.insert("address".to_string(), contact.address);
+                    w.form_fields.insert("website".to_string(), contact.website);
+                }
+                _ => {}
+            }
             w.nav_right(WriteRightView::RecordForm, -1.0);
         }
         WriteAction::RefreshWifi => {
@@ -3663,20 +4736,84 @@ fn handle_write_action(
                 c.request_repaint();
             });
         }
-        WriteAction::ToggleAppPhoneList(show) => {
+        WriteAction::SetAppLinkMode(mode) => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
-            g.tools_write.app_picker_show_phone = show;
-            g.tools_write.picker_search.clear();
+            g.tools_write.app_link_mode = mode;
+            if !mode {
+                g.tools_write.play_status = None;
+            }
         }
         WriteAction::FetchPhoneApps => {
             let g_ipc = {
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
-                g.tools_write.app_picker_show_phone = true;
+                g.tools_write.app_link_mode = false;
                 g.tools_write.picker_search.clear();
                 g.tools_write.phone_apps_loading = true;
                 g.ipc.clone()
             };
             let _ = g_ipc.request_remote_apps();
+        }
+        WriteAction::FetchPhoneContacts => {
+            let g_ipc = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_contacts_loading = true;
+                g.tools_write.phone_contacts_perm_missing = false;
+                g.tools_write.phone_contacts.clear();
+                g.ipc.clone()
+            };
+            let _ = g_ipc.request_remote_contacts();
+        }
+        WriteAction::ToggleGoogleSetup => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.google_setup_open = !g.tools_write.google_setup_open;
+        }
+        WriteAction::ConnectGoogleContacts => {
+            let spawn_args = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let w = &mut g.tools_write;
+                let id_trim = w.google_client_id_input.trim().to_string();
+                let sec_trim = w.google_client_secret_input.trim().to_string();
+                let cfg = if !id_trim.is_empty() {
+                    let c = GoogleOAuthClientConfig {
+                        client_id: id_trim,
+                        client_secret: sec_trim,
+                    };
+                    save_google_client_config(&c);
+                    c
+                } else {
+                    let disk_cfg = load_google_client_config();
+                    if !disk_cfg.client_id.trim().is_empty() {
+                        w.google_client_id_input = disk_cfg.client_id.clone();
+                        w.google_client_secret_input = disk_cfg.client_secret.clone();
+                    }
+                    disk_cfg
+                };
+                if cfg.client_id.trim().is_empty() {
+                    w.google_setup_open = !w.google_setup_open;
+                    None
+                } else {
+                    w.google_contacts_loading = true;
+                    w.google_contacts_error = None;
+                    w.google_setup_open = false;
+                    let updates = w.async_updates.clone();
+                    Some((
+                        cfg,
+                        snap.lang_is_es,
+                        g.rt.clone(),
+                        updates,
+                        ctx.clone(),
+                    ))
+                }
+            };
+            if let Some((cfg, is_es, rt, sink, c)) = spawn_args {
+                rt.spawn(async move {
+                    let res = connect_and_fetch_google_contacts(cfg, is_es).await;
+                    sink.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(AsyncWriteUpdate::GoogleContactsLoaded(res));
+                    c.request_repaint();
+                });
+            }
         }
         WriteAction::PickFileForRecord => {
             let path = pick_open_file(
@@ -4103,6 +5240,18 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
                 g.tools_write.bt_loading = false;
                 g.tools_write.bt_loaded_once = true;
             }
+            AsyncWriteUpdate::GoogleContactsLoaded(res) => {
+                g.tools_write.google_contacts_loading = false;
+                match res {
+                    Ok(list) => {
+                        g.tools_write.google_contacts = list;
+                        g.tools_write.google_contacts_error = None;
+                    }
+                    Err(e) => {
+                        g.tools_write.google_contacts_error = Some(e);
+                    }
+                }
+            }
             AsyncWriteUpdate::PcscWriteDone(res) => {
                 g.tools_write.write_busy = false;
                 match res {
@@ -4143,10 +5292,52 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
     }
 
     for apps in g.ipc.take_remote_apps() {
-        g.tools_write.phone_apps = apps;
+        let prev_icons: HashMap<String, String> = g
+            .tools_write
+            .phone_apps
+            .iter()
+            .filter(|a| !a.icon_rgba_b64.is_empty())
+            .map(|a| (a.pkg.clone(), a.icon_rgba_b64.clone()))
+            .collect();
+        let mut merged = apps;
+        for app in &mut merged {
+            if app.icon_rgba_b64.is_empty() {
+                if let Some(prev) = prev_icons.get(&app.pkg) {
+                    app.icon_rgba_b64 = prev.clone();
+                }
+            }
+        }
+        g.tools_write.phone_apps = merged;
         g.tools_write.phone_apps_loading = false;
         g.tools_write.phone_apps_loaded = true;
+        save_cached_apps(&g.tools_write.phone_apps);
         ctx.request_repaint();
+    }
+
+    let icon_batches = g.ipc.take_remote_app_icons();
+    if !icon_batches.is_empty() {
+        let mut by_pkg: HashMap<String, String> = HashMap::new();
+        for batch in icon_batches {
+            for ico in batch {
+                if !ico.pkg.is_empty() && !ico.rgba_b64.is_empty() {
+                    by_pkg.insert(ico.pkg, ico.rgba_b64);
+                }
+            }
+        }
+        if !by_pkg.is_empty() {
+            let mut updated_pkgs = Vec::new();
+            for app in &mut g.tools_write.phone_apps {
+                if let Some(b64) = by_pkg.get(&app.pkg) {
+                    app.icon_rgba_b64 = b64.clone();
+                    updated_pkgs.push(app.pkg.clone());
+                }
+            }
+            for pkg in updated_pkgs {
+                g.tools_write.app_icon_textures.remove(&pkg);
+            }
+            save_cached_apps(&g.tools_write.phone_apps);
+            ctx.request_repaint();
+        }
     }
 
     for (scope, files) in g.ipc.take_remote_files() {
@@ -4154,6 +5345,30 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
         g.tools_write.phone_files = files;
         g.tools_write.phone_files_loading = false;
         g.tools_write.phone_files_loaded = true;
+        ctx.request_repaint();
+    }
+
+    for (status, chunk) in g.ipc.take_remote_contacts() {
+        match status.as_str() {
+            "contacts_denied" => {
+                g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_perm_missing = true;
+            }
+            "disconnected" => {
+                g.tools_write.phone_contacts_loading = false;
+            }
+            "contacts_chunk" => {
+                g.tools_write.phone_contacts.extend(chunk);
+            }
+            "contacts_done" => {
+                g.tools_write.phone_contacts.extend(chunk);
+                g.tools_write.phone_contacts_loading = false;
+            }
+            _ => {
+                g.tools_write.phone_contacts.extend(chunk);
+                g.tools_write.phone_contacts_loading = false;
+            }
+        }
         ctx.request_repaint();
     }
 
@@ -4391,10 +5606,10 @@ fn render_search_box(
             .max_rect(text_rect)
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.set_clip_rect(Rect::from_min_max(
+            ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
                 Pos2::new(left_x, r.min.y + 2.0),
                 Pos2::new(right_x, r.max.y - 2.0),
-            ));
+            )));
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let te = ui.add_sized(
                 Vec2::new(text_rect.width(), text_h),
@@ -4491,10 +5706,10 @@ fn render_centered_singleline(
             .max_rect(text_rect)
             .layout(Layout::left_to_right(Align::Center)),
         |ui| {
-            ui.set_clip_rect(Rect::from_min_max(
+            ui.set_clip_rect(ui.clip_rect().intersect(Rect::from_min_max(
                 Pos2::new(left_x - 2.0, box_r.min.y + 2.0),
                 Pos2::new(right_x + 2.0, box_r.max.y - 2.0),
-            ));
+            )));
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let te = ui.add_sized(
                 Vec2::new(text_rect.width(), text_h),
@@ -4546,7 +5761,7 @@ fn render_styled_multiline(
     };
     let inner_r = box_r.shrink2(Vec2::new(10.0, 8.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(inner_r), |ui| {
-        ui.set_clip_rect(inner_r);
+        ui.set_clip_rect(ui.clip_rect().intersect(inner_r));
         let te = ui.add_sized(
             inner_r.size(),
             egui::TextEdit::multiline(buf)

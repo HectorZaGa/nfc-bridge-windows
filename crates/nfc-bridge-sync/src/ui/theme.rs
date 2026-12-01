@@ -264,13 +264,13 @@ pub fn apply_egui_visuals(ctx: &egui::Context, pal: &ThemePalette) {
             bar_outer_margin: 2.0,
             floating_width: 5.0,
             floating_allocated_width: 8.0,
-            dormant_background_opacity: 0.25,
-            dormant_handle_opacity: 0.65,
-            active_background_opacity: 0.35,
-            active_handle_opacity: 0.92,
-            interact_background_opacity: 0.45,
-            interact_handle_opacity: 1.0,
-            foreground_color: true,
+            dormant_background_opacity: 0.0,
+            dormant_handle_opacity: 0.35,
+            active_background_opacity: 0.14,
+            active_handle_opacity: 0.65,
+            interact_background_opacity: 0.25,
+            interact_handle_opacity: 0.85,
+            foreground_color: false,
             ..Default::default()
         };
     });

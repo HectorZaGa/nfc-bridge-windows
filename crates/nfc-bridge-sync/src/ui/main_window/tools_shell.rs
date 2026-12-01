@@ -166,7 +166,7 @@ pub(crate) fn render_tools_sidebar_overlay(
         .fixed_pos(sb_rect.min)
         .constrain(false)
         .show(&ctx, |ui| {
-            ui.set_clip_rect(body_rect);
+            ui.set_clip_rect(ui.clip_rect().intersect(body_rect));
 
             // Sombra proyectada a la derecha cuando está expandido
             paint_projected_right_shadow(ui.painter(), sb_rect, body_rect, t_anim, pal.is_dark);
@@ -193,7 +193,7 @@ pub(crate) fn render_tools_sidebar_overlay(
                     .max_rect(sb_rect)
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
-                    ui.set_clip_rect(sb_rect);
+                    ui.set_clip_rect(ui.clip_rect().intersect(sb_rect));
                     ui.add_space(10.0);
 
                     // Botón de colapsar / expandir (mismo estilo que Options)

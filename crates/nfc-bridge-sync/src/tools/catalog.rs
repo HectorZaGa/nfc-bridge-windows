@@ -225,7 +225,7 @@ pub static EDITABLE_RECORD_CATALOG: &[RecordTypeMeta] = &[
         title_en: "Social networks",
         desc_es: "Enlaza perfil o usuario social",
         desc_en: "Link a social profile or handle",
-        symbol: glyph::PERSON,
+        symbol: glyph::GROUPS,
         fields: &[
             f("network", "Red social", "Network", "https://... o elegir en la lupa", "https://... or pick via search"),
             f("handle", "Usuario", "Username", "@usuario", "@username"),
@@ -358,7 +358,7 @@ pub static EDITABLE_RECORD_CATALOG: &[RecordTypeMeta] = &[
         title_en: "Custom location",
         desc_es: "Coordenadas GPS con etiqueta",
         desc_en: "GPS coordinates with a custom label",
-        symbol: glyph::LOCATION_ON,
+        symbol: glyph::GLOBE_LOCATION_PIN,
         fields: &[
             f("label", "Nombre del lugar", "Location name", "", ""),
             f("lat", "Latitud", "Latitude", "-12.0464", "-12.0464"),
@@ -372,7 +372,7 @@ pub static EDITABLE_RECORD_CATALOG: &[RecordTypeMeta] = &[
         title_en: "Address",
         desc_es: "Busca una dirección postal en mapas",
         desc_en: "Search a postal address on maps",
-        symbol: glyph::PUBLIC,
+        symbol: glyph::FLAG,
         fields: &[f("address", "Dirección postal", "Postal address", "Av. Principal 123", "123 Main St")],
     },
     RecordTypeMeta {
@@ -382,7 +382,7 @@ pub static EDITABLE_RECORD_CATALOG: &[RecordTypeMeta] = &[
         title_en: "Destination address (Maps)",
         desc_es: "Inicia navegación GPS hacia destino",
         desc_en: "Start GPS navigation toward a destination",
-        symbol: glyph::OPEN_IN_NEW,
+        symbol: glyph::DIRECTIONS,
         fields: &[f("address", "Destino o coordenadas", "Destination or coordinates", "Aeropuerto", "Central Airport")],
     },
     RecordTypeMeta {
@@ -392,7 +392,7 @@ pub static EDITABLE_RECORD_CATALOG: &[RecordTypeMeta] = &[
         title_en: "Proximity search",
         desc_es: "Busca lugares cercanos a coordenadas",
         desc_en: "Find nearby places from coordinates",
-        symbol: glyph::TRAVEL_EXPLORE,
+        symbol: glyph::MAP,
         fields: &[
             f("query", "Búsqueda", "Search query", "Cafetería", "Coffee shop"),
             f("lat", "Latitud (opcional)", "Latitude (optional)", "", ""),
@@ -406,7 +406,7 @@ pub static EDITABLE_RECORD_CATALOG: &[RecordTypeMeta] = &[
         title_en: "Street View",
         desc_es: "Vista panorámica en Google Street View",
         desc_en: "Open street imagery in Google Street View",
-        symbol: glyph::PUBLIC,
+        symbol: glyph::STREETVIEW,
         fields: &[
             f("lat", "Latitud", "Latitude", "-12.0464", "-12.0464"),
             f("lon", "Longitud", "Longitude", "-77.0428", "-77.0428"),
@@ -529,19 +529,177 @@ pub fn meta_for_type(t: NdefRecordType) -> &'static RecordTypeMeta {
         .unwrap_or(&EDITABLE_RECORD_CATALOG[0])
 }
 
-pub fn has_picker(t: NdefRecordType) -> bool {
-    matches!(
-        t,
-        NdefRecordType::Social
-            | NdefRecordType::Search
-            | NdefRecordType::PaymentLink
-            | NdefRecordType::Video
-            | NdefRecordType::Application
-            | NdefRecordType::WifiWsc
-            | NdefRecordType::BluetoothOob
-            | NdefRecordType::FileLink
-    )
+pub fn picker_symbol_for_type(t: NdefRecordType) -> Option<char> {
+    match t {
+        NdefRecordType::WifiWsc => Some(glyph::WIFI_FIND),
+        NdefRecordType::BluetoothOob => Some(glyph::BLUETOOTH_SEARCHING),
+        NdefRecordType::Application => Some(glyph::SEARCH),
+        NdefRecordType::Phone
+        | NdefRecordType::Sms
+        | NdefRecordType::Vcard
+        | NdefRecordType::Emergency
+        | NdefRecordType::Email => Some(glyph::PERSON_SEARCH),
+        NdefRecordType::FileLink => Some(glyph::DOCUMENT_SEARCH),
+        NdefRecordType::Search => Some(glyph::TRAVEL_EXPLORE),
+        NdefRecordType::Social => Some(glyph::GROUP_SEARCH),
+        NdefRecordType::Video => Some(glyph::VIDEO_SEARCH),
+        NdefRecordType::PaymentLink => Some(glyph::DATABASE_SEARCH),
+        _ => None,
+    }
 }
+
+pub fn has_picker(t: NdefRecordType) -> bool {
+    picker_symbol_for_type(t).is_some()
+}
+
+pub struct FilamentTagCategory {
+    pub id: &'static str,
+    pub title_es: &'static str,
+    pub title_en: &'static str,
+    pub tags: &'static [&'static str],
+}
+
+impl FilamentTagCategory {
+    pub fn title(&self, is_es: bool) -> &'static str {
+        if is_es { self.title_es } else { self.title_en }
+    }
+}
+
+pub static OPEN_PRINT_TAG_CATEGORIES: &[FilamentTagCategory] = &[
+    FilamentTagCategory {
+        id: "biological",
+        title_es: "Propiedades biológicas y seguridad",
+        title_en: "Biological & Safety",
+        tags: &[
+            "Filtration recommended",
+            "Biocompatible",
+            "Home compostable",
+            "Industrially compostable",
+            "Bio-based",
+            "Antibacterial",
+            "Air filtering",
+        ],
+    },
+    FilamentTagCategory {
+        id: "physical",
+        title_es: "Propiedades físicas",
+        title_en: "Physical Properties",
+        tags: &[
+            "Abrasive",
+            "Foaming",
+            "Castable",
+            "Self-extinguishing",
+            "Paramagnetic",
+            "Radiation shielding",
+            "High temperature",
+            "High speed",
+            "UV resistant",
+        ],
+    },
+    FilamentTagCategory {
+        id: "electrical",
+        title_es: "Propiedades eléctricas",
+        title_en: "Electrical Properties",
+        tags: &["ESD safe", "Conductive", "EMI shielding"],
+    },
+    FilamentTagCategory {
+        id: "chemical",
+        title_es: "Química y solubilidad",
+        title_en: "Chemical & Solubility",
+        tags: &[
+            "Blend",
+            "Water soluble",
+            "IPA soluble",
+            "Limonene soluble",
+            "Acetone soluble",
+            "Low outgassing",
+        ],
+    },
+    FilamentTagCategory {
+        id: "visual",
+        title_es: "Efectos visuales y acabado",
+        title_en: "Visual & Finish",
+        tags: &[
+            "Matte",
+            "Silk",
+            "Translucent",
+            "Transparent",
+            "Without pigments",
+            "Iridescent",
+            "Pearlescent",
+            "Glitter",
+            "Glow in the dark",
+            "Neon",
+            "Illuminescent color change",
+            "Temperature color change",
+            "Gradual color change",
+            "Coextruded",
+        ],
+    },
+    FilamentTagCategory {
+        id: "additives_organic",
+        title_es: "Aditivos orgánicos",
+        title_en: "Organic Additives",
+        tags: &[
+            "Contains organic material",
+            "Contains cork",
+            "Contains wax",
+            "Contains wood",
+            "Contains algae",
+            "Contains bamboo",
+            "Contains pine",
+        ],
+    },
+    FilamentTagCategory {
+        id: "additives_metal",
+        title_es: "Aditivos metálicos",
+        title_en: "Metal Additives",
+        tags: &[
+            "Contains metal",
+            "Contains bronze",
+            "Contains iron",
+            "Contains steel",
+            "Contains silver",
+            "Contains copper",
+            "Contains aluminium",
+            "Contains brass",
+            "Contains tungsten",
+        ],
+    },
+    FilamentTagCategory {
+        id: "additives_other",
+        title_es: "Aditivos técnicos y fibras",
+        title_en: "Fibers & Technical Additives",
+        tags: &[
+            "Contains carbon",
+            "Contains carbon fiber",
+            "Contains carbon nano tubes",
+            "Contains graphene",
+            "Contains glass",
+            "Contains glass fiber",
+            "Contains Kevlar",
+            "Contains PTFE",
+            "Contains stone",
+            "Contains magnetite",
+            "Contains ceramic",
+            "Contains boron carbide",
+        ],
+    },
+    FilamentTagCategory {
+        id: "imitation",
+        title_es: "Imitaciones",
+        title_en: "Imitations",
+        tags: &["Imitates wood", "Imitates metal", "Imitates marble", "Imitates stone"],
+    },
+    FilamentTagCategory {
+        id: "other",
+        title_es: "Otros",
+        title_en: "Other",
+        tags: &["Lithophane", "Recycled", "Limited edition"],
+    },
+];
+
+pub static OPEN_PRINT_TAG_CERTS: &[&str] = &["UL 2818", "UL 94 V0", "UL 2904"];
 
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogPreset {

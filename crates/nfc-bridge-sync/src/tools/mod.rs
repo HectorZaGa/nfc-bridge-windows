@@ -2,8 +2,10 @@
 //! modelo técnico de etiquetas, parser NDEF/TLV, inspector de chips,
 //! historial persistente y lector PC/SC (`winscard.dll`).
 
+pub mod apps_cache;
 pub mod catalog;
 pub mod flags_data;
+pub mod google_contacts;
 pub mod history;
 pub mod model;
 pub mod ndef_encoder;

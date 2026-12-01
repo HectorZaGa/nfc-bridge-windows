@@ -1,8 +1,8 @@
 use super::models::{
     load_ui_settings_for, save_ui_settings_for, DesktopLiveState, HceEmulationResultPayload,
     InvalidPairingNoticeState, IpcCommand, IpcEvent, IssuedQrData, PendingMobileSwitchState,
-    RemoteAppEntry, RemoteFileEntry, SyncUiSettings, TagInspectedPayload,
-    TagWriteResultPayload, TransportSnapshotData,
+    RemoteAppEntry, RemoteAppIconEntry, RemoteContactEntry, RemoteFileEntry, SyncUiSettings,
+    TagInspectedPayload, TagWriteResultPayload, TransportSnapshotData,
 };
 use super::uri::{build_wifi_direct_qr_uri, normalize_hex_color};
 use crate::driver_manager::{DriverManager, DriverStatus, DRIVER_NAMED_PIPE};
@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify, RwLock};
 use tracing::{info, warn};
 
 type PendingRemoteFilesQueue = Arc<StdMutex<Vec<(String, Vec<RemoteFileEntry>)>>>;
+type PendingRemoteContactsQueue = Arc<StdMutex<Vec<(String, Vec<RemoteContactEntry>)>>>;
 
 #[derive(Clone)]
 pub struct DriverIpcClient {
@@ -30,7 +31,9 @@ pub struct DriverIpcClient {
     pending_write_results: Arc<StdMutex<Vec<TagWriteResultPayload>>>,
     pending_hce_results: Arc<StdMutex<Vec<HceEmulationResultPayload>>>,
     pending_remote_apps: Arc<StdMutex<Vec<Vec<RemoteAppEntry>>>>,
+    pending_remote_app_icons: Arc<StdMutex<Vec<Vec<RemoteAppIconEntry>>>>,
     pending_remote_files: PendingRemoteFilesQueue,
+    pending_remote_contacts: PendingRemoteContactsQueue,
     last_auto_inspect_uid: Arc<StdMutex<Option<(String, Instant)>>>,
 }
 
@@ -64,7 +67,9 @@ impl DriverIpcClient {
             pending_write_results: Arc::new(StdMutex::new(Vec::new())),
             pending_hce_results: Arc::new(StdMutex::new(Vec::new())),
             pending_remote_apps: Arc::new(StdMutex::new(Vec::new())),
+            pending_remote_app_icons: Arc::new(StdMutex::new(Vec::new())),
             pending_remote_files: Arc::new(StdMutex::new(Vec::new())),
+            pending_remote_contacts: Arc::new(StdMutex::new(Vec::new())),
             last_auto_inspect_uid: Arc::new(StdMutex::new(None)),
         }
     }
@@ -153,9 +158,25 @@ impl DriverIpcClient {
         std::mem::take(&mut *guard)
     }
 
+    pub fn take_remote_app_icons(&self) -> Vec<Vec<RemoteAppIconEntry>> {
+        let mut guard = self
+            .pending_remote_app_icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
     pub fn take_remote_files(&self) -> Vec<(String, Vec<RemoteFileEntry>)> {
         let mut guard = self
             .pending_remote_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn take_remote_contacts(&self) -> Vec<(String, Vec<RemoteContactEntry>)> {
+        let mut guard = self
+            .pending_remote_contacts
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *guard)
@@ -167,12 +188,22 @@ impl DriverIpcClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty();
+        let has_icons = !self
+            .pending_remote_app_icons
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
         let has_files = !self
             .pending_remote_files
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty();
-        has_apps || has_files
+        let has_contacts = !self
+            .pending_remote_contacts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        has_apps || has_icons || has_files || has_contacts
     }
 
     pub fn request_remote_apps(&self) -> bool {
@@ -190,6 +221,15 @@ impl DriverIpcClient {
                 return tx
                     .try_send(IpcCommand::RequestRemoteFiles { scope })
                     .is_ok();
+            }
+        }
+        false
+    }
+
+    pub fn request_remote_contacts(&self) -> bool {
+        if let Ok(guard) = self.cmd_tx.try_lock() {
+            if let Some(ref tx) = *guard {
+                return tx.try_send(IpcCommand::RequestRemoteContacts).is_ok();
             }
         }
         false
@@ -978,6 +1018,16 @@ impl DriverIpcClient {
                 guard.push(list);
                 self.state_notify.notify_waiters();
             }
+            IpcEvent::RemoteAppIconsChunk { icons_json } => {
+                let list: Vec<RemoteAppIconEntry> =
+                    serde_json::from_str(&icons_json).unwrap_or_default();
+                let mut guard = self
+                    .pending_remote_app_icons
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push(list);
+                self.state_notify.notify_waiters();
+            }
             IpcEvent::RemoteFilesResult { scope, files_json } => {
                 let list: Vec<RemoteFileEntry> =
                     serde_json::from_str(&files_json).unwrap_or_default();
@@ -986,6 +1036,19 @@ impl DriverIpcClient {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
                 guard.push((scope, list));
+                self.state_notify.notify_waiters();
+            }
+            IpcEvent::RemoteContactsResult {
+                status,
+                contacts_json,
+            } => {
+                let list: Vec<RemoteContactEntry> =
+                    serde_json::from_str(&contacts_json).unwrap_or_default();
+                let mut guard = self
+                    .pending_remote_contacts
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push((status, list));
                 self.state_notify.notify_waiters();
             }
             IpcEvent::Error { message } => {

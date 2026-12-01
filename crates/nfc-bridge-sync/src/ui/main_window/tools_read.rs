@@ -129,6 +129,12 @@ pub(crate) fn render_tools_read_tab(
     };
 
     let avail_rect = ui.available_rect_before_wrap();
+    if ui.ctx().input(|i| i.viewport().minimized == Some(true))
+        || avail_rect.width() < 200.0
+        || avail_rect.height() < 120.0
+    {
+        return;
+    }
     let avail_w = avail_rect.width().max(260.0);
     let col_h = avail_rect.height().max(220.0);
     let col_gap = 12.0;
@@ -157,7 +163,7 @@ pub(crate) fn render_tools_read_tab(
                     .max_rect(left_rect)
                     .layout(Layout::top_down(Align::Min)),
             );
-            left_ui.set_clip_rect(clip_rect);
+            left_ui.set_clip_rect(left_ui.clip_rect().intersect(clip_rect));
             left_ui.multiply_opacity(left_alpha);
             render_history_column(core, &mut left_ui, pal, &snap, selected_scan, &mut action);
         }
@@ -169,7 +175,7 @@ pub(crate) fn render_tools_read_tab(
             .max_rect(right_rect)
             .layout(Layout::top_down(Align::Min)),
     );
-    right_ui.set_clip_rect(right_rect);
+    right_ui.set_clip_rect(right_ui.clip_rect().intersect(right_rect));
     let pad = (14.0 * t + 18.0 * (1.0 - t)).round() as i8;
     let rad = (8.0 * t + 10.0 * (1.0 - t)).round() as u8;
     egui::Frame::new()
