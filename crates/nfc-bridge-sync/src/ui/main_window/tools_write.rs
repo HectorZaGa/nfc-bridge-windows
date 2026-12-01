@@ -6,17 +6,20 @@
 //!   selector searchable (redes, buscadores, pagos, vídeo, Play Store AAR, Wi-Fi Windows, BT Windows, archivo),
 //!   gestor de perfiles guardados y guardado de perfil.
 
+use super::super::brand_catalog_icons::lookup_brand_path;
+use super::super::brand_svg::{paint_brand_path_icon, paint_currency_flag};
 use super::super::icons::{cap_center_offset_y, glyph, paint_glyph, semibold};
+use super::super::options::color_picker::{build_hue_bar_image, build_sv_panel_image};
 use super::super::state::SharedUiCore;
-use super::super::theme::ThemePalette;
+use super::super::theme::{hsv_to_rgb, parse_hex_rgb, rgb_to_hsv, ThemePalette};
 use super::super::widgets::toggle_switch;
-use crate::ipc::IpcCommand;
+use crate::ipc::{IpcCommand, RemoteAppEntry, RemoteFileEntry};
 use crate::tools::{
     catalog::{
         enumerate_windows_bluetooth_devices, enumerate_windows_wifi_profiles, has_picker,
-        meta_for_type, pick_open_file, pick_save_file, BluetoothDeviceInfo, CatalogPreset,
-        WifiProfileInfo, CURRENCY_CODES, EDITABLE_RECORD_CATALOG, PAYMENT_PRESETS, SEARCH_PRESETS,
-        SOCIAL_PRESETS, VIDEO_PRESETS,
+        meta_for_type, pick_open_file, pick_save_file, preset_fallback_glyph, BluetoothDeviceInfo,
+        CatalogPreset, WifiProfileInfo, CURRENCY_META, EDITABLE_RECORD_CATALOG, PAYMENT_PRESETS,
+        SEARCH_PRESETS, SOCIAL_PRESETS, VIDEO_PRESETS,
     },
     ndef_encoder::{
         calculate_message_byte_size, encode_message_bytes, next_unique_id, parse_csv_to_batches,
@@ -30,8 +33,8 @@ use crate::tools::{
     },
 };
 use egui::{
-    Align, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
-    Stroke, StrokeKind, Vec2,
+    Align, Color32, CornerRadius, FontId, Id, Layout, Margin, Pos2, Rect, RichText, ScrollArea,
+    Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -49,6 +52,9 @@ pub enum WriteRightView {
     Queue,
     RecordForm,
     Picker,
+    CurrencyPicker,
+    ColorPicker,
+    WriteProgress,
     Profiles,
     SaveProfile,
 }
@@ -96,6 +102,27 @@ pub(crate) struct ToolsWriteState {
     pub bt_devices: Vec<BluetoothDeviceInfo>,
     pub bt_loaded_once: bool,
     pub bt_loading: bool,
+
+    pub phone_apps: Vec<RemoteAppEntry>,
+    pub phone_apps_loading: bool,
+    pub phone_apps_loaded: bool,
+    pub app_picker_show_phone: bool,
+
+    pub phone_files: Vec<RemoteFileEntry>,
+    pub phone_files_scope: String,
+    pub phone_files_loading: bool,
+    pub phone_files_loaded: bool,
+    pub file_picker_show_phone: bool,
+
+    pub currency_search: String,
+
+    pub color_picker_key: String,
+    pub color_hsv_h: f32,
+    pub color_hsv_s: f32,
+    pub color_hsv_v: f32,
+    pub color_hex_input: String,
+    pub color_sv_tex: Option<(i32, TextureHandle)>,
+    pub color_hue_tex: Option<TextureHandle>,
 
     pub profile_search: String,
     pub save_prof_name: String,
@@ -158,6 +185,23 @@ impl ToolsWriteState {
             bt_devices: Vec::new(),
             bt_loaded_once: false,
             bt_loading: false,
+            phone_apps: Vec::new(),
+            phone_apps_loading: false,
+            phone_apps_loaded: false,
+            app_picker_show_phone: false,
+            phone_files: Vec::new(),
+            phone_files_scope: "downloads".to_string(),
+            phone_files_loading: false,
+            phone_files_loaded: false,
+            file_picker_show_phone: false,
+            currency_search: String::new(),
+            color_picker_key: String::new(),
+            color_hsv_h: 24.0,
+            color_hsv_s: 1.0,
+            color_hsv_v: 1.0,
+            color_hex_input: "FF8800".to_string(),
+            color_sv_tex: None,
+            color_hue_tex: None,
             profile_search: String::new(),
             save_prof_name: String::new(),
             save_prof_notes: String::new(),
@@ -284,6 +328,9 @@ enum WriteAction {
     SaveRecordForm,
     CancelRecordForm,
     OpenPicker,
+    OpenCurrencyPicker,
+    OpenColorPicker(&'static str),
+    ApplyColorPicker,
     BackToRecordForm,
     ApplyPreset { field: &'static str, value: String, extra: Option<(&'static str, String)> },
     ApplyWifi(WifiProfileInfo),
@@ -291,7 +338,13 @@ enum WriteAction {
     RefreshWifi,
     RefreshBt,
     LookupPlayStore(String),
+    ToggleAppPhoneList(bool),
+    FetchPhoneApps,
     PickFileForRecord,
+    ToggleFilePhoneList(bool),
+    SetFileScope(&'static str),
+    FetchPhoneFiles,
+    ApplyRemoteFile(String),
     ToggleVerify,
     TriggerWriteNow,
     CancelWait,
@@ -525,9 +578,13 @@ fn render_left_root(
             g.t("tools_write_hce_stop").to_string(),
             csv,
             hce,
-            w.waiting_for_tag,
-            w.write_busy,
-            w.last_result.clone(),
+            w.waiting_for_tag && w.right_view != WriteRightView::WriteProgress,
+            w.write_busy && w.right_view != WriteRightView::WriteProgress,
+            if w.right_view == WriteRightView::WriteProgress {
+                None
+            } else {
+                w.last_result.clone()
+            },
         )
     };
 
@@ -1239,6 +1296,15 @@ fn render_right_view(
         WriteRightView::Queue => render_right_queue(core, ui, pal, snap, pass_tag, action),
         WriteRightView::RecordForm => render_right_form(core, ui, pal, snap, pass_tag, action),
         WriteRightView::Picker => render_right_picker(core, ui, pal, snap, pass_tag, action),
+        WriteRightView::CurrencyPicker => {
+            render_right_currency_picker(core, ui, pal, snap, pass_tag, action)
+        }
+        WriteRightView::ColorPicker => {
+            render_right_color_picker(core, ui, pal, snap, pass_tag, action)
+        }
+        WriteRightView::WriteProgress => {
+            render_right_write_progress(core, ui, pal, snap, pass_tag, action)
+        }
         WriteRightView::Profiles => render_right_profiles(core, ui, pal, snap, pass_tag, action),
         WriteRightView::SaveProfile => {
             render_right_save_profile(core, ui, pal, snap, pass_tag, action)
@@ -1312,266 +1378,279 @@ fn render_right_queue(
     });
 
     ui.add_space(8.0);
-    let footer_h = 98.0;
-    let scroll_h = (ui.available_height() - footer_h).max(60.0);
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 100.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 72.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 40.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
 
-    ScrollArea::vertical()
-        .id_salt(("nb_w_queue_scroll", pass_tag))
-        .min_scrolled_height(scroll_h)
-        .max_height(scroll_h)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if records.is_empty() {
-                let ew = ui.available_width();
-                let (er, _) = ui.allocate_exact_size(Vec2::new(ew, scroll_h.min(180.0)), Sense::hover());
-                ui.painter().rect(
-                    er,
-                    CornerRadius::same(10),
-                    pal.surface_elevated,
-                    Stroke::new(1.0, pal.outline),
-                    StrokeKind::Inside,
-                );
-                paint_glyph(
-                    ui.painter(),
-                    Pos2::new(er.center().x, er.center().y - 16.0),
-                    glyph::EDIT,
-                    24.0,
-                    pal.on_surface_muted,
-                );
-                ui.allocate_ui_with_layout(
-                    Vec2::new((ew - 32.0).max(100.0), 40.0),
-                    Layout::top_down(Align::Center),
-                    |_| {},
-                );
-                let gal = ui.painter().layout(
-                    empty_msg,
-                    FontId::proportional(11.8),
-                    pal.on_surface_muted,
-                    (ew - 36.0).max(120.0),
-                );
-                ui.painter().galley(
-                    Pos2::new(er.center().x - gal.size().x * 0.5, er.center().y + 6.0),
-                    gal,
-                    pal.on_surface_muted,
-                );
-            } else {
-                let len = records.len();
-                for (idx, spec) in records.iter().enumerate() {
-                    let meta = meta_for_type(spec.record_type);
-                    let raw_len = spec_to_raw_record(spec).serialized_length();
-                    let summary = summarize_spec(spec);
-                    let rw = ui.available_width();
-                    let (r, resp) =
-                        ui.allocate_exact_size(Vec2::new(rw, 52.0), Sense::click());
-                    let body_hovered = resp.hovered();
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(body_rect);
+        let scroll_h = body_rect.height().max(40.0);
+        ScrollArea::vertical()
+            .id_salt(("nb_w_queue_scroll", pass_tag))
+            .min_scrolled_height(scroll_h)
+            .max_height(scroll_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if records.is_empty() {
+                    let ew = ui.available_width();
+                    let (er, _) = ui.allocate_exact_size(Vec2::new(ew, scroll_h.min(180.0)), Sense::hover());
                     ui.painter().rect(
-                        r,
-                        CornerRadius::same(9),
-                        if body_hovered {
-                            pal.surface_elevated
-                        } else {
-                            pal.surface
-                        },
-                        Stroke::new(
-                            1.0,
-                            if body_hovered { pal.accent_border } else { pal.outline },
-                        ),
+                        er,
+                        CornerRadius::same(10),
+                        pal.surface_elevated,
+                        Stroke::new(1.0, pal.outline),
                         StrokeKind::Inside,
                     );
-
-                    let ic_pos = Pos2::new(r.min.x + 20.0, r.center().y);
-                    ui.painter().circle_filled(ic_pos, 13.0, pal.accent_soft);
-                    paint_glyph(ui.painter(), ic_pos, meta.symbol, 14.0, pal.accent_on_soft);
-
-                    let actions_w = 88.0;
-                    let text_max_w = (r.width() - 44.0 - actions_w).max(60.0);
-                    ui.painter().text(
-                        Pos2::new(r.min.x + 40.0, r.min.y + 8.0),
-                        egui::Align2::LEFT_TOP,
-                        meta.title(snap.lang_is_es),
-                        semibold(12.2),
-                        pal.on_surface,
-                    );
-                    ui.painter().text(
-                        Pos2::new(r.min.x + 40.0, r.min.y + 26.0),
-                        egui::Align2::LEFT_TOP,
-                        ellipsize(&summary, text_max_w, 11.2),
-                        FontId::proportional(11.2),
-                        pal.on_surface_muted,
-                    );
-
-                    // Size pill + reorder + delete buttons
-                    let mut x = r.max.x - 8.0;
-                    let del_r = Rect::from_min_size(Pos2::new(x - 22.0, r.center().y - 11.0), Vec2::splat(22.0));
-                    let del_resp = ui.interact(del_r, ui.make_persistent_id(("nb_wq_del", idx, pass_tag)), Sense::click());
                     paint_glyph(
                         ui.painter(),
-                        del_r.center(),
-                        glyph::DELETE,
-                        14.0,
-                        if del_resp.hovered() { pal.red_disconnect } else { pal.on_surface_muted },
-                    );
-                    if del_resp.clicked() {
-                        *action = Some(WriteAction::DeleteRecord(idx));
-                    }
-                    x -= 24.0;
-
-                    if idx + 1 < len {
-                        let dn_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
-                        let dn_resp = ui.interact(dn_r, ui.make_persistent_id(("nb_wq_dn", idx, pass_tag)), Sense::click());
-                        paint_glyph(
-                            ui.painter(),
-                            dn_r.center(),
-                            glyph::KEYBOARD_ARROW_DOWN,
-                            15.0,
-                            if dn_resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
-                        );
-                        if dn_resp.clicked() {
-                            *action = Some(WriteAction::MoveRecord { idx, delta: 1 });
-                        }
-                    }
-                    x -= 20.0;
-
-                    if idx > 0 {
-                        let up_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
-                        let up_resp = ui.interact(up_r, ui.make_persistent_id(("nb_wq_up", idx, pass_tag)), Sense::click());
-                        paint_glyph(
-                            ui.painter(),
-                            up_r.center(),
-                            glyph::KEYBOARD_ARROW_UP,
-                            15.0,
-                            if up_resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
-                        );
-                        if up_resp.clicked() {
-                            *action = Some(WriteAction::MoveRecord { idx, delta: -1 });
-                        }
-                    }
-                    x -= 24.0;
-
-                    let sz_txt = format!("{raw_len} B");
-                    let sz_gal = ui.painter().layout_no_wrap(sz_txt, FontId::proportional(10.5), pal.on_surface_muted);
-                    ui.painter().galley(
-                        Pos2::new(x - sz_gal.size().x, r.min.y + 10.0),
-                        sz_gal,
+                        Pos2::new(er.center().x, er.center().y - 16.0),
+                        glyph::EDIT,
+                        24.0,
                         pal.on_surface_muted,
                     );
+                    let gal = ui.painter().layout(
+                        empty_msg,
+                        FontId::proportional(11.8),
+                        pal.on_surface_muted,
+                        (ew - 36.0).max(120.0),
+                    );
+                    ui.painter().galley(
+                        Pos2::new(er.center().x - gal.size().x * 0.5, er.center().y + 6.0),
+                        gal,
+                        pal.on_surface_muted,
+                    );
+                } else {
+                    let len = records.len();
+                    for (idx, spec) in records.iter().enumerate() {
+                        let meta = meta_for_type(spec.record_type);
+                        let raw_len = spec_to_raw_record(spec).serialized_length();
+                        let summary = summarize_spec(spec);
+                        let rw = ui.available_width();
+                        let (r, resp) =
+                            ui.allocate_exact_size(Vec2::new(rw, 52.0), Sense::click());
+                        let body_hovered = resp.hovered();
+                        ui.painter().rect(
+                            r,
+                            CornerRadius::same(9),
+                            if body_hovered {
+                                pal.surface_elevated
+                            } else {
+                                pal.surface
+                            },
+                            Stroke::new(
+                                1.0,
+                                if body_hovered { pal.accent_border } else { pal.outline },
+                            ),
+                            StrokeKind::Inside,
+                        );
 
-                    if resp.clicked() && !del_resp.clicked() {
-                        *action = Some(WriteAction::EditRecord(idx));
+                        let ic_pos = Pos2::new(r.min.x + 20.0, r.center().y);
+                        ui.painter().circle_filled(ic_pos, 13.0, pal.accent_soft);
+                        paint_glyph(ui.painter(), ic_pos, meta.symbol, 14.0, pal.accent_on_soft);
+
+                        let actions_w = 88.0;
+                        let text_max_w = (r.width() - 44.0 - actions_w).max(60.0);
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 40.0, r.min.y + 8.0),
+                            egui::Align2::LEFT_TOP,
+                            meta.title(snap.lang_is_es),
+                            semibold(12.2),
+                            pal.on_surface,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 40.0, r.min.y + 26.0),
+                            egui::Align2::LEFT_TOP,
+                            ellipsize(&summary, text_max_w, 11.2),
+                            FontId::proportional(11.2),
+                            pal.on_surface_muted,
+                        );
+
+                        let mut x = r.max.x - 8.0;
+                        let del_r = Rect::from_min_size(Pos2::new(x - 22.0, r.center().y - 11.0), Vec2::splat(22.0));
+                        let del_resp = ui.interact(del_r, ui.make_persistent_id(("nb_wq_del", idx, pass_tag)), Sense::click());
+                        paint_glyph(
+                            ui.painter(),
+                            del_r.center(),
+                            glyph::DELETE,
+                            14.0,
+                            if del_resp.hovered() { pal.red_disconnect } else { pal.on_surface_muted },
+                        );
+                        if del_resp.clicked() {
+                            *action = Some(WriteAction::DeleteRecord(idx));
+                        }
+                        x -= 24.0;
+
+                        if idx + 1 < len {
+                            let dn_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
+                            let dn_resp = ui.interact(dn_r, ui.make_persistent_id(("nb_wq_dn", idx, pass_tag)), Sense::click());
+                            paint_glyph(
+                                ui.painter(),
+                                dn_r.center(),
+                                glyph::KEYBOARD_ARROW_DOWN,
+                                15.0,
+                                if dn_resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
+                            );
+                            if dn_resp.clicked() {
+                                *action = Some(WriteAction::MoveRecord { idx, delta: 1 });
+                            }
+                        }
+                        x -= 20.0;
+
+                        if idx > 0 {
+                            let up_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
+                            let up_resp = ui.interact(up_r, ui.make_persistent_id(("nb_wq_up", idx, pass_tag)), Sense::click());
+                            paint_glyph(
+                                ui.painter(),
+                                up_r.center(),
+                                glyph::KEYBOARD_ARROW_UP,
+                                15.0,
+                                if up_resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
+                            );
+                            if up_resp.clicked() {
+                                *action = Some(WriteAction::MoveRecord { idx, delta: -1 });
+                            }
+                        }
+                        x -= 24.0;
+
+                        let sz_txt = format!("{raw_len} B");
+                        let sz_gal = ui.painter().layout_no_wrap(sz_txt, FontId::proportional(10.5), pal.on_surface_muted);
+                        ui.painter().galley(
+                            Pos2::new(x - sz_gal.size().x, r.min.y + 10.0),
+                            sz_gal,
+                            pal.on_surface_muted,
+                        );
+
+                        if resp.clicked() && !del_resp.clicked() {
+                            *action = Some(WriteAction::EditRecord(idx));
+                        }
+                        ui.add_space(6.0);
                     }
-                    ui.add_space(6.0);
                 }
-            }
+            });
+    });
+
+    // ── Footer fijo anclado al fondo exacto (cero recorte inferior) ───────
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(footer_rect);
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        let sep_w = ui.available_width();
+        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(sep_w, 1.0), Sense::hover());
+        ui.painter().line_segment(
+            [sep_r.left_center(), sep_r.right_center()],
+            Stroke::new(1.0, pal.outline),
+        );
+        ui.add_space(7.0);
+
+        let cap_max = snap.last_scan_capacity.unwrap_or(504);
+        let ratio = (used_bytes as f32 / cap_max.max(1) as f32).clamp(0.0, 1.0);
+        let bar_col = if used_bytes > cap_max {
+            pal.red_disconnect
+        } else if ratio >= 0.8 {
+            pal.amber_pause
+        } else {
+            pal.accent
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(cap_lbl).size(11.5).color(pal.on_surface_muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{used_bytes} / {cap_max} bytes"))
+                        .font(semibold(11.5))
+                        .color(if used_bytes > cap_max {
+                            pal.red_disconnect
+                        } else {
+                            pal.on_surface
+                        }),
+                );
+            });
         });
-
-    // ── Footer fijo: capacidad + toggle + botón Escribir ───────────────────
-    ui.add_space(6.0);
-    let sep_w = ui.available_width();
-    let (sep_r, _) = ui.allocate_exact_size(Vec2::new(sep_w, 1.0), Sense::hover());
-    ui.painter().line_segment(
-        [sep_r.left_center(), sep_r.right_center()],
-        Stroke::new(1.0, pal.outline),
-    );
-    ui.add_space(6.0);
-
-    let cap_max = snap.last_scan_capacity.unwrap_or(504);
-    let ratio = (used_bytes as f32 / cap_max.max(1) as f32).clamp(0.0, 1.0);
-    let bar_col = if used_bytes > cap_max {
-        pal.red_disconnect
-    } else if ratio >= 0.8 {
-        pal.amber_pause
-    } else {
-        pal.accent
-    };
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(cap_lbl).size(11.5).color(pal.on_surface_muted));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{used_bytes} / {cap_max} bytes"))
-                    .font(semibold(11.5))
-                    .color(if used_bytes > cap_max {
-                        pal.red_disconnect
-                    } else {
-                        pal.on_surface
-                    }),
+        ui.add_space(5.0);
+        let prog_w = ui.available_width();
+        let (prog_r, _) = ui.allocate_exact_size(Vec2::new(prog_w, 5.0), Sense::hover());
+        ui.painter().rect_filled(prog_r, CornerRadius::same(3), pal.surface_elevated);
+        if used_bytes > 0 {
+            let fill_w = (prog_w * ratio).max(6.0);
+            ui.painter().rect_filled(
+                Rect::from_min_size(prog_r.min, Vec2::new(fill_w, 5.0)),
+                CornerRadius::same(3),
+                bar_col,
             );
-        });
-    });
-    let prog_w = ui.available_width();
-    let (prog_r, _) = ui.allocate_exact_size(Vec2::new(prog_w, 5.0), Sense::hover());
-    ui.painter().rect_filled(prog_r, CornerRadius::same(3), pal.surface_elevated);
-    if used_bytes > 0 {
-        let fill_w = (prog_w * ratio).max(6.0);
-        ui.painter().rect_filled(
-            Rect::from_min_size(prog_r.min, Vec2::new(fill_w, 5.0)),
-            CornerRadius::same(3),
-            bar_col,
-        );
-    }
+        }
 
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(verify_lbl.clone())
-                .size(11.8)
-                .color(pal.on_surface_muted),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if toggle_switch(ui, pal, verify, &verify_lbl) {
-                *action = Some(WriteAction::ToggleVerify);
-            }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(verify_lbl.clone())
+                    .size(11.8)
+                    .color(pal.on_surface_muted),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if toggle_switch(ui, pal, verify, &verify_lbl) {
+                    *action = Some(WriteAction::ToggleVerify);
+                }
+            });
         });
-    });
 
-    ui.add_space(6.0);
-    let can_write = !records.is_empty() && !snap.read_only_mode && !write_busy;
-    let btn_w = ui.available_width();
-    let sense = if can_write { Sense::click() } else { Sense::hover() };
-    let (br, bresp) = ui.allocate_exact_size(Vec2::new(btn_w, 36.0), sense);
-    let btn_bg = if !can_write {
-        pal.surface_elevated
-    } else if bresp.hovered() {
-        Color32::from_rgb(
-            pal.accent.r().saturating_add(14),
-            pal.accent.g().saturating_add(14),
-            pal.accent.b().saturating_add(14),
-        )
-    } else {
-        pal.accent
-    };
-    let btn_fg = if can_write {
-        pal.on_accent
-    } else {
-        pal.on_surface_muted
-    };
-    ui.painter().rect(
-        br,
-        CornerRadius::same(9),
-        btn_bg,
-        Stroke::new(1.0, if can_write { pal.accent } else { pal.outline }),
-        StrokeKind::Inside,
-    );
-    let b_font = semibold(12.8);
-    let b_text = if waiting {
-        if snap.lang_is_es { "Esperando etiqueta...".to_string() } else { "Waiting for tag...".to_string() }
-    } else {
-        write_lbl
-    };
-    let b_gal = ui.painter().layout_no_wrap(b_text, b_font.clone(), btn_fg);
-    let ic_w = 15.0;
-    let gap = 7.0;
-    let tot = ic_w + gap + b_gal.size().x;
-    let sx = br.center().x - tot * 0.5;
-    paint_glyph(ui.painter(), Pos2::new(sx + ic_w * 0.5, br.center().y), glyph::NFC, ic_w, btn_fg);
-    let bdy = cap_center_offset_y(ui.painter(), &b_font);
-    ui.painter().galley(
-        Pos2::new(sx + ic_w + gap, br.center().y - bdy),
-        b_gal,
-        btn_fg,
-    );
-    if can_write && bresp.clicked() {
-        *action = Some(WriteAction::TriggerWriteNow);
-    }
+        ui.add_space(8.0);
+        let can_write = !records.is_empty() && !snap.read_only_mode && !write_busy;
+        let btn_w = ui.available_width();
+        let sense = if can_write { Sense::click() } else { Sense::hover() };
+        let (br, bresp) = ui.allocate_exact_size(Vec2::new(btn_w, 34.0), sense);
+        let btn_bg = if !can_write {
+            pal.surface_elevated
+        } else if bresp.hovered() {
+            Color32::from_rgb(
+                pal.accent.r().saturating_add(14),
+                pal.accent.g().saturating_add(14),
+                pal.accent.b().saturating_add(14),
+            )
+        } else {
+            pal.accent
+        };
+        let btn_fg = if can_write {
+            pal.on_accent
+        } else {
+            pal.on_surface_muted
+        };
+        ui.painter().rect(
+            br,
+            CornerRadius::same(9),
+            btn_bg,
+            Stroke::new(1.0, if can_write { pal.accent } else { pal.outline }),
+            StrokeKind::Inside,
+        );
+        let b_font = semibold(12.6);
+        let b_text = if waiting {
+            if snap.lang_is_es { "Esperando etiqueta...".to_string() } else { "Waiting for tag...".to_string() }
+        } else {
+            write_lbl
+        };
+        let b_gal = ui.painter().layout_no_wrap(b_text, b_font.clone(), btn_fg);
+        let ic_w = 15.0;
+        let gap = 7.0;
+        let tot = ic_w + gap + b_gal.size().x;
+        let sx = br.center().x - tot * 0.5;
+        paint_glyph(ui.painter(), Pos2::new(sx + ic_w * 0.5, br.center().y), glyph::NFC, ic_w, btn_fg);
+        let bdy = cap_center_offset_y(ui.painter(), &b_font);
+        ui.painter().galley(
+            Pos2::new(sx + ic_w + gap, br.center().y - bdy),
+            b_gal,
+            btn_fg,
+        );
+        if can_write && bresp.clicked() {
+            *action = Some(WriteAction::TriggerWriteNow);
+        }
+    });
 }
 
 fn render_right_form(
@@ -1622,11 +1701,23 @@ fn render_right_form(
             .color(pal.on_surface_muted),
     );
     ui.add_space(8.0);
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 58.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 60.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 40.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
 
-    let footer_h = 52.0;
-    let scroll_h = (ui.available_height() - footer_h).max(60.0);
-
-    let preview_bytes = {
+    let mut preview_bytes = 0usize;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(body_rect);
+        let scroll_h = body_rect.height().max(40.0);
         let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut g.tools_write;
         ScrollArea::vertical()
@@ -1641,13 +1732,13 @@ fn render_right_form(
                             .font(semibold(11.5))
                             .color(pal.on_surface_muted),
                     );
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
                     let val = w.form_fields.entry(fd.key.to_string()).or_default();
                     if !fd.options.is_empty() {
                         let cur_label = val.as_str();
                         egui::ComboBox::from_id_salt(("nb_wf_combo", fd.key, pass_tag))
                             .selected_text(cur_label)
-                            .width(ui.available_width() - 4.0)
+                            .width((ui.available_width() - 4.0).max(100.0))
                             .show_ui(ui, |ui| {
                                 for opt in fd.options {
                                     ui.selectable_value(val, (*opt).to_string(), *opt);
@@ -1655,35 +1746,114 @@ fn render_right_form(
                             });
                     } else if fd.multiline {
                         let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
-                        ui.add_sized(
-                            Vec2::new(ui.available_width() - 4.0, 58.0),
-                            egui::TextEdit::multiline(val)
-                                .id(ed_id)
-                                .hint_text(fd.placeholder(snap.lang_is_es))
-                                .desired_rows(3),
+                        render_styled_multiline(
+                            ui,
+                            pal,
+                            val,
+                            (ui.available_width() - 4.0).max(100.0),
+                            62.0,
+                            fd.placeholder(snap.lang_is_es),
+                            ed_id,
                         );
+                    } else if rtype == NdefRecordType::PaymentLink && fd.key == "currency" {
+                        let row_w = (ui.available_width() - 4.0).max(120.0);
+                        let input_w = (row_w - 38.0).max(60.0);
+                        let cur_upper = val.trim().to_ascii_uppercase();
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
+                            render_centered_singleline(
+                                ui,
+                                pal,
+                                val,
+                                Vec2::new(input_w, 30.0),
+                                fd.placeholder(snap.lang_is_es),
+                                ed_id,
+                                None,
+                            );
+                            let (btn_r, btn_resp) =
+                                ui.allocate_exact_size(Vec2::new(32.0, 30.0), Sense::click());
+                            ui.painter().rect(
+                                btn_r,
+                                CornerRadius::same(8),
+                                if btn_resp.hovered() { pal.surface_elevated } else { pal.surface_card },
+                                Stroke::new(1.0, if btn_resp.hovered() { pal.accent_border } else { pal.outline }),
+                                StrokeKind::Inside,
+                            );
+                            let flag_r = Rect::from_center_size(btn_r.center(), Vec2::splat(20.0));
+                            if !paint_currency_flag(ui.painter(), flag_r, &cur_upper) {
+                                paint_glyph(ui.painter(), btn_r.center(), glyph::MONEY, 16.0, pal.accent_on_soft);
+                            }
+                            if btn_resp.clicked() {
+                                *action = Some(WriteAction::OpenCurrencyPicker);
+                            }
+                        });
+                    } else if rtype == NdefRecordType::Print3dFilament && is_color_hex_key(fd.key) {
+                        let row_w = (ui.available_width() - 4.0).max(120.0);
+                        let input_w = (row_w - 38.0).max(60.0);
+                        let parsed_col = parse_optional_hex_rgb(val);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
+                            render_centered_singleline(
+                                ui,
+                                pal,
+                                val,
+                                Vec2::new(input_w, 30.0),
+                                fd.placeholder(snap.lang_is_es),
+                                ed_id,
+                                Some("#"),
+                            );
+                            let (sw_r, sw_resp) =
+                                ui.allocate_exact_size(Vec2::new(32.0, 30.0), Sense::click());
+                            let (fill_c, icon_c, border_c) = if let Some((r, g_c, b)) = parsed_col {
+                                let fill = Color32::from_rgb(r, g_c, b);
+                                (
+                                    fill,
+                                    contrast_icon_color(r, g_c, b),
+                                    if sw_resp.hovered() { pal.accent } else { pal.outline },
+                                )
+                            } else {
+                                (
+                                    if sw_resp.hovered() { pal.surface_elevated } else { pal.surface_card },
+                                    pal.accent_on_soft,
+                                    if sw_resp.hovered() { pal.accent_border } else { pal.outline },
+                                )
+                            };
+                            ui.painter().rect(
+                                sw_r,
+                                CornerRadius::same(8),
+                                fill_c,
+                                Stroke::new(1.0, border_c),
+                                StrokeKind::Inside,
+                            );
+                            paint_glyph(ui.painter(), sw_r.center(), glyph::COLORIZE, 15.0, icon_c);
+                            if sw_resp.clicked() {
+                                *action = Some(WriteAction::OpenColorPicker(fd.key));
+                            }
+                        });
                     } else {
                         let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
-                        ui.add_sized(
-                            Vec2::new(ui.available_width() - 4.0, 28.0),
-                            egui::TextEdit::singleline(val)
-                                .id(ed_id)
-                                .hint_text(fd.placeholder(snap.lang_is_es)),
+                        render_centered_singleline(
+                            ui,
+                            pal,
+                            val,
+                            Vec2::new((ui.available_width() - 4.0).max(100.0), 30.0),
+                            fd.placeholder(snap.lang_is_es),
+                            ed_id,
+                            None,
                         );
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(9.0);
                 }
 
-                if rtype == NdefRecordType::Print3dFilament
-                    && ui
-                        .small_button(if snap.lang_is_es {
-                            "Limpiar campos"
-                        } else {
-                            "Clear fields"
-                        })
-                        .clicked()
-                {
-                    *action = Some(WriteAction::ClearFormFields);
+                if rtype == NdefRecordType::Print3dFilament {
+                    let clr_lbl = if snap.lang_is_es { "Limpiar campos" } else { "Clear fields" };
+                    let (cr, cresp) = ui.allocate_exact_size(Vec2::new(124.0, 26.0), Sense::click());
+                    paint_compact_btn(ui.painter(), cr, pal, false, cresp.hovered(), clr_lbl);
+                    if cresp.clicked() {
+                        *action = Some(WriteAction::ClearFormFields);
+                    }
                 }
             });
 
@@ -1693,53 +1863,63 @@ fn render_right_form(
             fields: w.form_fields.clone(),
             raw_payload_hex: w.form_raw_hex.clone(),
         };
-        spec_to_raw_record(&temp_spec).serialized_length()
-    };
+        preview_bytes = spec_to_raw_record(&temp_spec).serialized_length();
+    });
 
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(footer_rect);
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        let sep_w = ui.available_width();
+        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(sep_w, 1.0), Sense::hover());
+        ui.painter().line_segment(
+            [sep_r.left_center(), sep_r.right_center()],
+            Stroke::new(1.0, pal.outline),
+        );
+        ui.add_space(5.0);
         ui.label(
             RichText::new(format!("~{preview_bytes} bytes"))
                 .size(11.0)
                 .color(pal.on_surface_muted),
         );
-    });
-    ui.add_space(4.0);
+        ui.add_space(5.0);
 
-    let full_w = ui.available_width();
-    let gap = 8.0;
-    let half_w = ((full_w - gap) * 0.5).max(80.0);
-    ui.horizontal(|ui| {
-        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
-        paint_centered_btn(
-            ui.painter(),
-            cr,
-            pal,
-            false,
-            cresp.hovered(),
-            None,
-            &cancel_lbl,
-        );
-        if cresp.clicked() {
-            *action = Some(WriteAction::CancelRecordForm);
-        }
+        let full_w = ui.available_width();
+        let gap = 8.0;
+        let half_w = ((full_w - gap) * 0.5).max(80.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(
+                ui.painter(),
+                cr,
+                pal,
+                false,
+                cresp.hovered(),
+                None,
+                &cancel_lbl,
+            );
+            if cresp.clicked() {
+                *action = Some(WriteAction::CancelRecordForm);
+            }
 
-        ui.add_space(gap);
+            ui.add_space(gap);
 
-        let primary_lbl = if is_editing { &save_lbl } else { &add_lbl };
-        let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
-        paint_centered_btn(
-            ui.painter(),
-            sr,
-            pal,
-            true,
-            sresp.hovered(),
-            Some(glyph::CHECK),
-            primary_lbl,
-        );
-        if sresp.clicked() {
-            *action = Some(WriteAction::SaveRecordForm);
-        }
+            let primary_lbl = if is_editing { &save_lbl } else { &add_lbl };
+            let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(
+                ui.painter(),
+                sr,
+                pal,
+                true,
+                sresp.hovered(),
+                Some(glyph::CHECK),
+                primary_lbl,
+            );
+            if sresp.clicked() {
+                *action = Some(WriteAction::SaveRecordForm);
+            }
+        });
     });
 }
 
@@ -1751,18 +1931,44 @@ fn render_right_picker(
     pass_tag: &str,
     action: &mut Option<WriteAction>,
 ) {
-    let (rtype, search_ph, play_lbl, play_ph, file_lbl, no_res, scanning_lbl) = {
+    let (
+        rtype,
+        search_ph,
+        play_lbl,
+        play_ph,
+        file_win_lbl,
+        file_phone_fmt,
+        file_offline_lbl,
+        scope_dl_lbl,
+        scope_all_lbl,
+        apps_phone_fmt,
+        apps_offline_lbl,
+        offline_hint_lbl,
+        no_res,
+        scanning_lbl,
+    ) = {
         let g = core.lock().unwrap_or_else(|e| e.into_inner());
         (
             g.tools_write.form_type,
             g.t("tools_write_search_presets").to_string(),
             g.t("tools_write_play_lookup").to_string(),
             g.t("tools_write_play_ph").to_string(),
-            g.t("tools_write_file_pick").to_string(),
+            g.t("tools_write_file_win").to_string(),
+            g.t("tools_write_file_phone").to_string(),
+            g.t("tools_write_file_phone_offline").to_string(),
+            g.t("tools_write_file_scope_downloads").to_string(),
+            g.t("tools_write_file_scope_all").to_string(),
+            g.t("tools_write_apps_phone").to_string(),
+            g.t("tools_write_apps_phone_offline").to_string(),
+            g.t("tools_write_sync_offline_hint").to_string(),
             g.t("tools_write_no_results").to_string(),
             g.t("tools_write_scanning").to_string(),
         )
     };
+    let sync_ready = snap.tools_sync_enabled && snap.driver_online && snap.connected && !snap.paused;
+    let dev_name = snap.device_name.as_deref().unwrap_or("Android");
+    let apps_phone_lbl = apps_phone_fmt.replace("{device}", dev_name);
+    let file_phone_lbl = file_phone_fmt.replace("{device}", dev_name);
 
     let title = match (rtype, snap.lang_is_es) {
         (NdefRecordType::Social, true) => "Elegir red social",
@@ -1824,13 +2030,13 @@ fn render_right_picker(
             };
             ui.add_space(8.0);
 
-            let (presets, target_field): (&[CatalogPreset], &'static str) = match rtype {
-                NdefRecordType::Social => (SOCIAL_PRESETS, "network"),
-                NdefRecordType::Search => (SEARCH_PRESETS, "engine"),
-                NdefRecordType::PaymentLink => (PAYMENT_PRESETS, "provider"),
-                _ => (VIDEO_PRESETS, "url"),
-            };
-            let show_currency = rtype == NdefRecordType::PaymentLink;
+            let (presets, kind_key, target_field): (&[CatalogPreset], &'static str, &'static str) =
+                match rtype {
+                    NdefRecordType::Social => (SOCIAL_PRESETS, "social", "network"),
+                    NdefRecordType::Search => (SEARCH_PRESETS, "search", "engine"),
+                    NdefRecordType::PaymentLink => (PAYMENT_PRESETS, "payment", "provider"),
+                    _ => (VIDEO_PRESETS, "video", "url"),
+                };
 
             ScrollArea::vertical()
                 .id_salt(("nb_wp_preset_scroll", rtype, pass_tag))
@@ -1857,28 +2063,30 @@ fn render_right_picker(
                             StrokeKind::Inside,
                         );
                         let ic_c = Pos2::new(r.min.x + 20.0, r.center().y);
-                        ui.painter().circle_filled(ic_c, 12.0, pal.accent_soft);
-                        if p.is_custom {
-                            paint_glyph(ui.painter(), ic_c, glyph::TUNE, 13.0, pal.accent_on_soft);
-                        } else {
-                            let mono = p.name.chars().next().unwrap_or('•').to_string();
-                            ui.painter().text(
-                                ic_c,
-                                egui::Align2::CENTER_CENTER,
-                                mono,
-                                semibold(11.5),
+                        ui.painter().circle_filled(ic_c, 12.5, pal.accent_soft);
+                        if let Some(path_d) = lookup_brand_path(kind_key, p.id) {
+                            let icon_r = Rect::from_center_size(ic_c, Vec2::splat(14.5));
+                            let cache_key = format!("brand_{kind_key}_{}", p.id);
+                            paint_brand_path_icon(
+                                ui.painter(),
+                                icon_r,
+                                &cache_key,
+                                path_d,
                                 pal.accent_on_soft,
                             );
+                        } else {
+                            let ch = preset_fallback_glyph(p.id);
+                            paint_glyph(ui.painter(), ic_c, ch, 13.5, pal.accent_on_soft);
                         }
                         ui.painter().text(
-                            Pos2::new(r.min.x + 38.0, r.min.y + 6.0),
+                            Pos2::new(r.min.x + 40.0, r.min.y + 6.0),
                             egui::Align2::LEFT_TOP,
                             p.name,
                             semibold(12.2),
                             pal.on_surface,
                         );
                         ui.painter().text(
-                            Pos2::new(r.min.x + 38.0, r.min.y + 22.0),
+                            Pos2::new(r.min.x + 40.0, r.min.y + 22.0),
                             egui::Align2::LEFT_TOP,
                             p.subtitle,
                             FontId::proportional(10.5),
@@ -1893,26 +2101,6 @@ fn render_right_picker(
                         }
                         ui.add_space(4.0);
                     }
-                    if show_currency && query.is_empty() {
-                        ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(if snap.lang_is_es { "Divisas rápidas" } else { "Quick currencies" })
-                                .font(semibold(11.5))
-                                .color(pal.accent_on_soft),
-                        );
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for code in CURRENCY_CODES {
-                                if ui.small_button(*code).clicked() {
-                                    *action = Some(WriteAction::ApplyPreset {
-                                        field: "currency",
-                                        value: (*code).to_string(),
-                                        extra: None,
-                                    });
-                                }
-                            }
-                        });
-                    }
                     if count == 0 {
                         ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
                     }
@@ -1920,18 +2108,30 @@ fn render_right_picker(
         }
         NdefRecordType::Application => {
             let play_in_id = ui.make_persistent_id(("nb_wp_play_in", pass_tag));
-            let (play_val, busy, status_msg) = {
+            let phone_app_s_id = ui.make_persistent_id(("nb_wp_papp_s", pass_tag));
+            let (play_val, busy, status_msg, show_phone, phone_apps, phone_loading, query) = {
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 let w = &mut g.tools_write;
-                ui.add_sized(
-                    Vec2::new(ui.available_width() - 4.0, 28.0),
-                    egui::TextEdit::singleline(&mut w.play_input)
-                        .id(play_in_id)
-                        .hint_text(&play_ph),
+                render_centered_singleline(
+                    ui,
+                    pal,
+                    &mut w.play_input,
+                    Vec2::new(ui.available_width(), 30.0),
+                    &play_ph,
+                    play_in_id,
+                    None,
                 );
-                (w.play_input.clone(), w.play_busy, w.play_status.clone())
+                (
+                    w.play_input.clone(),
+                    w.play_busy,
+                    w.play_status.clone(),
+                    w.app_picker_show_phone,
+                    w.phone_apps.clone(),
+                    w.phone_apps_loading,
+                    w.picker_search.trim().to_ascii_lowercase(),
+                )
             };
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             let bw = ui.available_width();
             let (br, bresp) = ui.allocate_exact_size(
                 Vec2::new(bw, 32.0),
@@ -1949,64 +2149,188 @@ fn render_right_picker(
             if !busy && bresp.clicked() {
                 *action = Some(WriteAction::LookupPlayStore(play_val));
             }
+
+            ui.add_space(6.0);
+            let (pbr, pbresp) = ui.allocate_exact_size(
+                Vec2::new(bw, 32.0),
+                if sync_ready { Sense::click() } else { Sense::hover() },
+            );
+            paint_sync_feature_btn(
+                ui.painter(),
+                pbr,
+                pal,
+                SyncFeatureBtnState {
+                    enabled: sync_ready,
+                    active: show_phone,
+                    hovered: pbresp.hovered(),
+                },
+                if sync_ready { glyph::SMARTPHONE } else { glyph::PHONELINK_OFF },
+                if sync_ready { &apps_phone_lbl } else { &apps_offline_lbl },
+            );
+            if sync_ready && pbresp.clicked() {
+                if show_phone {
+                    *action = Some(WriteAction::ToggleAppPhoneList(false));
+                } else {
+                    *action = Some(WriteAction::FetchPhoneApps);
+                }
+            }
+            if !sync_ready {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&offline_hint_lbl)
+                        .size(10.8)
+                        .color(pal.on_surface_muted),
+                );
+            }
             if let Some(st) = status_msg {
                 ui.add_space(6.0);
                 ui.label(RichText::new(st).size(11.5).color(pal.amber_pause));
             }
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(if snap.lang_is_es { "Apps frecuentes" } else { "Common apps" })
-                    .font(semibold(11.5))
-                    .color(pal.accent_on_soft),
-            );
-            ui.add_space(4.0);
-            let apps = [
-                ("NFC Bridge", "com.nfcbridge.lite"),
-                ("NFC Bridge Tools", "com.nfcbridge.tools"),
-                ("WhatsApp", "com.whatsapp"),
-                ("Spotify", "com.spotify.music"),
-                ("YouTube", "com.google.android.youtube"),
-                ("Google Maps", "com.google.android.apps.maps"),
-            ];
-            ScrollArea::vertical()
-                .id_salt(("nb_wp_apps_scroll", pass_tag))
-                .max_height(ui.available_height().max(60.0))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (name, pkg) in apps {
-                        let rw = ui.available_width();
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 38.0), Sense::click());
-                        ui.painter().rect(
-                            r,
-                            CornerRadius::same(8),
-                            if resp.hovered() { pal.surface_elevated } else { pal.surface },
-                            Stroke::new(1.0, pal.outline),
-                            StrokeKind::Inside,
+
+            ui.add_space(8.0);
+            if show_phone && sync_ready {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&apps_phone_lbl)
+                            .font(semibold(11.5))
+                            .color(pal.accent_on_soft),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                        paint_glyph(
+                            ui.painter(),
+                            rr.center(),
+                            glyph::REFRESH,
+                            14.0,
+                            if rresp.hovered() { pal.accent } else { pal.on_surface_muted },
                         );
-                        ui.painter().text(
-                            Pos2::new(r.min.x + 12.0, r.min.y + 6.0),
-                            egui::Align2::LEFT_TOP,
-                            name,
-                            semibold(12.0),
-                            pal.on_surface,
-                        );
-                        ui.painter().text(
-                            Pos2::new(r.min.x + 12.0, r.min.y + 21.0),
-                            egui::Align2::LEFT_TOP,
-                            pkg,
-                            FontId::monospace(10.3),
-                            pal.on_surface_muted,
-                        );
-                        if resp.clicked() {
-                            *action = Some(WriteAction::ApplyPreset {
-                                field: "package",
-                                value: pkg.to_string(),
-                                extra: None,
-                            });
+                        if rresp.clicked() {
+                            *action = Some(WriteAction::FetchPhoneApps);
                         }
-                        ui.add_space(4.0);
-                    }
+                    });
                 });
+                ui.add_space(4.0);
+                {
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                    render_search_box(ui, pal, &mut g.tools_write.picker_search, &search_ph, phone_app_s_id);
+                }
+                ui.add_space(6.0);
+                if phone_loading {
+                    ui.label(RichText::new(&scanning_lbl).size(12.0).color(pal.on_surface_muted));
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt(("nb_wp_papps_scroll", pass_tag))
+                        .max_height(ui.available_height().max(60.0))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let mut any = false;
+                            for app in &phone_apps {
+                                if !query.is_empty()
+                                    && !app.name.to_ascii_lowercase().contains(&query)
+                                    && !app.pkg.to_ascii_lowercase().contains(&query)
+                                {
+                                    continue;
+                                }
+                                any = true;
+                                let rw = ui.available_width();
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 40.0), Sense::click());
+                                ui.painter().rect(
+                                    r,
+                                    CornerRadius::same(8),
+                                    if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                    Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                                    StrokeKind::Inside,
+                                );
+                                paint_glyph(
+                                    ui.painter(),
+                                    Pos2::new(r.min.x + 17.0, r.center().y),
+                                    glyph::APPS,
+                                    15.0,
+                                    pal.accent_on_soft,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(r.min.x + 34.0, r.min.y + 6.0),
+                                    egui::Align2::LEFT_TOP,
+                                    &app.name,
+                                    semibold(12.0),
+                                    pal.on_surface,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(r.min.x + 34.0, r.min.y + 22.0),
+                                    egui::Align2::LEFT_TOP,
+                                    &app.pkg,
+                                    FontId::monospace(10.3),
+                                    pal.on_surface_muted,
+                                );
+                                if resp.clicked() {
+                                    *action = Some(WriteAction::ApplyPreset {
+                                        field: "package",
+                                        value: app.pkg.clone(),
+                                        extra: None,
+                                    });
+                                }
+                                ui.add_space(4.0);
+                            }
+                            if !any {
+                                ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                            }
+                        });
+                }
+            } else {
+                ui.label(
+                    RichText::new(if snap.lang_is_es { "Apps frecuentes" } else { "Common apps" })
+                        .font(semibold(11.5))
+                        .color(pal.accent_on_soft),
+                );
+                ui.add_space(4.0);
+                let apps = [
+                    ("NFC Bridge", "com.nfcbridge.lite"),
+                    ("NFC Bridge Tools", "com.nfcbridge.tools"),
+                    ("WhatsApp", "com.whatsapp"),
+                    ("Spotify", "com.spotify.music"),
+                    ("YouTube", "com.google.android.youtube"),
+                    ("Google Maps", "com.google.android.apps.maps"),
+                ];
+                ScrollArea::vertical()
+                    .id_salt(("nb_wp_apps_scroll", pass_tag))
+                    .max_height(ui.available_height().max(60.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (name, pkg) in apps {
+                            let rw = ui.available_width();
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 38.0), Sense::click());
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(8),
+                                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                Stroke::new(1.0, pal.outline),
+                                StrokeKind::Inside,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 12.0, r.min.y + 6.0),
+                                egui::Align2::LEFT_TOP,
+                                name,
+                                semibold(12.0),
+                                pal.on_surface,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 12.0, r.min.y + 21.0),
+                                egui::Align2::LEFT_TOP,
+                                pkg,
+                                FontId::monospace(10.3),
+                                pal.on_surface_muted,
+                            );
+                            if resp.clicked() {
+                                *action = Some(WriteAction::ApplyPreset {
+                                    field: "package",
+                                    value: pkg.to_string(),
+                                    extra: None,
+                                });
+                            }
+                            ui.add_space(4.0);
+                        }
+                    });
+            }
         }
         NdefRecordType::WifiWsc => {
             let wifi_s_id = ui.make_persistent_id(("nb_wp_wifi_s", pass_tag));
@@ -2152,33 +2476,807 @@ fn render_right_picker(
             }
         }
         NdefRecordType::FileLink => {
-            ui.label(
-                RichText::new(if snap.lang_is_es {
-                    "Elige un archivo local de Windows para generar su URI file:// o ingresa una URL web directamente."
-                } else {
-                    "Pick a local Windows file to build a file:// URI or type a remote URL."
-                })
-                .size(11.8)
-                .color(pal.on_surface_muted),
-            );
-            ui.add_space(10.0);
             let bw = ui.available_width();
-            let (br, bresp) = ui.allocate_exact_size(Vec2::new(bw, 34.0), Sense::click());
+            let (win_r, win_resp) = ui.allocate_exact_size(Vec2::new(bw, 34.0), Sense::click());
             paint_centered_btn(
                 ui.painter(),
-                br,
+                win_r,
                 pal,
                 true,
-                bresp.hovered(),
+                win_resp.hovered(),
                 Some(glyph::FOLDER_OPEN),
-                &file_lbl,
+                &file_win_lbl,
             );
-            if bresp.clicked() {
+            if win_resp.clicked() {
                 *action = Some(WriteAction::PickFileForRecord);
+            }
+
+            ui.add_space(8.0);
+            let show_phone_files = {
+                let g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.file_picker_show_phone
+            };
+            let (ph_r, ph_resp) = ui.allocate_exact_size(
+                Vec2::new(bw, 34.0),
+                if sync_ready { Sense::click() } else { Sense::hover() },
+            );
+            paint_sync_feature_btn(
+                ui.painter(),
+                ph_r,
+                pal,
+                SyncFeatureBtnState {
+                    enabled: sync_ready,
+                    active: show_phone_files,
+                    hovered: ph_resp.hovered(),
+                },
+                if sync_ready { glyph::SMARTPHONE } else { glyph::PHONELINK_OFF },
+                if sync_ready { &file_phone_lbl } else { &file_offline_lbl },
+            );
+            if sync_ready && ph_resp.clicked() {
+                if show_phone_files {
+                    *action = Some(WriteAction::ToggleFilePhoneList(false));
+                } else {
+                    *action = Some(WriteAction::FetchPhoneFiles);
+                }
+            }
+            if !sync_ready {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(&offline_hint_lbl)
+                        .size(11.0)
+                        .color(pal.on_surface_muted),
+                );
+            } else if show_phone_files {
+                ui.add_space(8.0);
+                let pf_s_id = ui.make_persistent_id(("nb_wp_pf_s", pass_tag));
+                let (scope, files, loading, query) = {
+                    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                    let scope = g.tools_write.phone_files_scope.clone();
+                    let w = &mut g.tools_write;
+                    ui.horizontal(|ui| {
+                        let c1_w = 88.0;
+                        let c2_w = 116.0;
+                        let (r1, resp1) = ui.allocate_exact_size(Vec2::new(c1_w, 24.0), Sense::click());
+                        paint_compact_btn(ui.painter(), r1, pal, scope == "downloads", resp1.hovered(), &scope_dl_lbl);
+                        if resp1.clicked() && scope != "downloads" {
+                            *action = Some(WriteAction::SetFileScope("downloads"));
+                        }
+                        let (r2, resp2) = ui.allocate_exact_size(Vec2::new(c2_w, 24.0), Sense::click());
+                        paint_compact_btn(ui.painter(), r2, pal, scope == "all", resp2.hovered(), &scope_all_lbl);
+                        if resp2.clicked() && scope != "all" {
+                            *action = Some(WriteAction::SetFileScope("all"));
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (rr, rresp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                            paint_glyph(
+                                ui.painter(),
+                                rr.center(),
+                                glyph::REFRESH,
+                                14.0,
+                                if rresp.hovered() { pal.accent } else { pal.on_surface_muted },
+                            );
+                            if rresp.clicked() {
+                                *action = Some(WriteAction::FetchPhoneFiles);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    render_search_box(ui, pal, &mut w.picker_search, &search_ph, pf_s_id);
+                    (
+                        w.phone_files_scope.clone(),
+                        w.phone_files.clone(),
+                        w.phone_files_loading,
+                        w.picker_search.trim().to_ascii_lowercase(),
+                    )
+                };
+                let _ = scope;
+                ui.add_space(6.0);
+                if loading {
+                    ui.label(RichText::new(&scanning_lbl).size(12.0).color(pal.on_surface_muted));
+                } else {
+                    ScrollArea::vertical()
+                        .id_salt(("nb_wp_pfiles_scroll", pass_tag))
+                        .max_height(ui.available_height().max(60.0))
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let mut any = false;
+                            for f in &files {
+                                if !query.is_empty()
+                                    && !f.name.to_ascii_lowercase().contains(&query)
+                                    && !f.detail.to_ascii_lowercase().contains(&query)
+                                    && !f.uri.to_ascii_lowercase().contains(&query)
+                                {
+                                    continue;
+                                }
+                                any = true;
+                                let rw = ui.available_width();
+                                let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 40.0), Sense::click());
+                                ui.painter().rect(
+                                    r,
+                                    CornerRadius::same(8),
+                                    if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                    Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                                    StrokeKind::Inside,
+                                );
+                                paint_glyph(
+                                    ui.painter(),
+                                    Pos2::new(r.min.x + 17.0, r.center().y),
+                                    glyph::DESCRIPTION,
+                                    15.0,
+                                    pal.accent_on_soft,
+                                );
+                                ui.painter().text(
+                                    Pos2::new(r.min.x + 34.0, r.min.y + 6.0),
+                                    egui::Align2::LEFT_TOP,
+                                    ellipsize(&f.name, (rw - 46.0).max(60.0), 12.0),
+                                    semibold(12.0),
+                                    pal.on_surface,
+                                );
+                                let sub = if f.detail.is_empty() { &f.uri } else { &f.detail };
+                                ui.painter().text(
+                                    Pos2::new(r.min.x + 34.0, r.min.y + 22.0),
+                                    egui::Align2::LEFT_TOP,
+                                    ellipsize(sub, (rw - 46.0).max(60.0), 10.3),
+                                    FontId::proportional(10.3),
+                                    pal.on_surface_muted,
+                                );
+                                if resp.clicked() {
+                                    *action = Some(WriteAction::ApplyRemoteFile(f.uri.clone()));
+                                }
+                                ui.add_space(4.0);
+                            }
+                            if !any {
+                                ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                            }
+                        });
+                }
             }
         }
         _ => {}
     }
+}
+
+fn render_right_currency_picker(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, search_ph, custom_lbl, custom_sub, no_res, current_cur) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = g
+            .tools_write
+            .form_fields
+            .get("currency")
+            .cloned()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_uppercase();
+        (
+            g.t("tools_write_currency_title").to_string(),
+            g.t("tools_write_currency_search").to_string(),
+            g.t("tools_write_currency_custom").to_string(),
+            g.t("tools_write_currency_custom_sub").to_string(),
+            g.t("tools_write_no_results").to_string(),
+            cur,
+        )
+    };
+    let back_id = ui.make_persistent_id(("nb_wcur_back", pass_tag));
+    if render_nav_header(ui, pal, &title, back_id, None) {
+        *action = Some(WriteAction::BackToRecordForm);
+    }
+    ui.add_space(8.0);
+    let s_id = ui.make_persistent_id(("nb_wcur_s", pass_tag));
+    let query = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let q = &mut g.tools_write.currency_search;
+        render_search_box(ui, pal, q, &search_ph, s_id);
+        q.trim().to_ascii_lowercase()
+    };
+    ui.add_space(8.0);
+
+    ScrollArea::vertical()
+        .id_salt(("nb_wcur_scroll", pass_tag))
+        .max_height(ui.available_height().max(80.0))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut count = 0;
+            let show_custom = query.is_empty()
+                || custom_lbl.to_ascii_lowercase().contains(&query)
+                || custom_sub.to_ascii_lowercase().contains(&query)
+                || "custom".contains(&query)
+                || "manual".contains(&query);
+            if show_custom {
+                count += 1;
+                let rw = ui.available_width();
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 42.0), Sense::click());
+                ui.painter().rect(
+                    r,
+                    CornerRadius::same(8),
+                    if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                    Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                    StrokeKind::Inside,
+                );
+                let ic_c = Pos2::new(r.min.x + 20.0, r.center().y);
+                ui.painter().circle_filled(ic_c, 12.5, pal.accent_soft);
+                paint_glyph(ui.painter(), ic_c, glyph::TUNE, 13.5, pal.accent_on_soft);
+                ui.painter().text(
+                    Pos2::new(r.min.x + 40.0, r.min.y + 6.0),
+                    egui::Align2::LEFT_TOP,
+                    &custom_lbl,
+                    semibold(12.2),
+                    pal.on_surface,
+                );
+                ui.painter().text(
+                    Pos2::new(r.min.x + 40.0, r.min.y + 22.0),
+                    egui::Align2::LEFT_TOP,
+                    &custom_sub,
+                    FontId::proportional(10.5),
+                    pal.on_surface_muted,
+                );
+                if resp.clicked() {
+                    *action = Some(WriteAction::BackToRecordForm);
+                }
+                ui.add_space(4.0);
+            }
+
+            for c in CURRENCY_META {
+                let cname = c.name(snap.lang_is_es);
+                let ccountry = c.country(snap.lang_is_es);
+                if !query.is_empty()
+                    && !c.code.to_ascii_lowercase().contains(&query)
+                    && !cname.to_ascii_lowercase().contains(&query)
+                    && !ccountry.to_ascii_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                count += 1;
+                let selected = current_cur == c.code;
+                let rw = ui.available_width();
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 42.0), Sense::click());
+                ui.painter().rect(
+                    r,
+                    CornerRadius::same(8),
+                    if selected {
+                        pal.accent_card_bg
+                    } else if resp.hovered() {
+                        pal.surface_elevated
+                    } else {
+                        pal.surface
+                    },
+                    Stroke::new(
+                        1.0,
+                        if selected || resp.hovered() { pal.accent_border } else { pal.outline },
+                    ),
+                    StrokeKind::Inside,
+                );
+                let flag_r = Rect::from_center_size(Pos2::new(r.min.x + 20.0, r.center().y), Vec2::splat(24.0));
+                if !paint_currency_flag(ui.painter(), flag_r, c.code) {
+                    ui.painter().circle_filled(flag_r.center(), 12.0, pal.accent_soft);
+                    paint_glyph(ui.painter(), flag_r.center(), glyph::MONEY, 13.5, pal.accent_on_soft);
+                }
+                let title_line = format!("{} · {}", c.code, cname);
+                ui.painter().text(
+                    Pos2::new(r.min.x + 40.0, r.min.y + 6.0),
+                    egui::Align2::LEFT_TOP,
+                    ellipsize(&title_line, (rw - 68.0).max(80.0), 12.0),
+                    semibold(12.0),
+                    pal.on_surface,
+                );
+                ui.painter().text(
+                    Pos2::new(r.min.x + 40.0, r.min.y + 22.0),
+                    egui::Align2::LEFT_TOP,
+                    ccountry,
+                    FontId::proportional(10.5),
+                    pal.on_surface_muted,
+                );
+                if selected {
+                    paint_glyph(
+                        ui.painter(),
+                        Pos2::new(r.max.x - 16.0, r.center().y),
+                        glyph::CHECK,
+                        15.0,
+                        pal.accent,
+                    );
+                }
+                if resp.clicked() {
+                    *action = Some(WriteAction::ApplyPreset {
+                        field: "currency",
+                        value: c.code.to_string(),
+                        extra: None,
+                    });
+                }
+                ui.add_space(4.0);
+            }
+            if count == 0 {
+                ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+            }
+        });
+}
+
+fn render_right_color_picker(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    _snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, presets_lbl, cancel_lbl, apply_lbl) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.t("tools_write_color_title").to_string(),
+            g.t("tools_write_color_presets").to_string(),
+            g.t("tools_write_cancel").to_string(),
+            g.t("tools_write_color_apply").to_string(),
+        )
+    };
+    let back_id = ui.make_persistent_id(("nb_wcol_back", pass_tag));
+    if render_nav_header(ui, pal, &title, back_id, None) {
+        *action = Some(WriteAction::BackToRecordForm);
+    }
+    ui.add_space(8.0);
+
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 42.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 60.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 40.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(body_rect);
+        let ctx = ui.ctx().clone();
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &mut g.tools_write;
+
+        ScrollArea::vertical()
+            .id_salt(("nb_wcol_scroll", pass_tag))
+            .max_height(body_rect.height().max(60.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let sv_w = (ui.available_width() - 2.0).max(160.0);
+                let sv_h = 138.0;
+                let (sv_r, sv_resp) =
+                    ui.allocate_exact_size(Vec2::new(sv_w, sv_h), Sense::click_and_drag());
+                let hue_bucket = (w.color_hsv_h * 2.0).round() as i32;
+                let need_sv = w
+                    .color_sv_tex
+                    .as_ref()
+                    .map(|(b, _)| *b != hue_bucket)
+                    .unwrap_or(true);
+                if need_sv {
+                    let img = build_sv_panel_image(w.color_hsv_h, 192, 138, 10.0);
+                    let tex = ctx.load_texture("nb_write_cp_sv", img, TextureOptions::LINEAR);
+                    w.color_sv_tex = Some((hue_bucket, tex));
+                }
+                if let Some((_, ref tex)) = w.color_sv_tex {
+                    ui.painter().image(
+                        tex.id(),
+                        sv_r,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                ui.painter()
+                    .rect_stroke(sv_r, CornerRadius::same(10), Stroke::new(1.0, pal.outline), StrokeKind::Inside);
+
+                if sv_resp.dragged() || sv_resp.clicked() {
+                    if let Some(p) = sv_resp.interact_pointer_pos() {
+                        w.color_hsv_s = ((p.x - sv_r.min.x) / sv_r.width()).clamp(0.0, 1.0);
+                        w.color_hsv_v = (1.0 - (p.y - sv_r.min.y) / sv_r.height()).clamp(0.0, 1.0);
+                        let (r, gg, b) = hsv_to_rgb(w.color_hsv_h, w.color_hsv_s, w.color_hsv_v);
+                        w.color_hex_input = format!("{r:02X}{gg:02X}{b:02X}");
+                    }
+                }
+                let knob = Pos2::new(
+                    sv_r.min.x + w.color_hsv_s * sv_r.width(),
+                    sv_r.min.y + (1.0 - w.color_hsv_v) * sv_r.height(),
+                );
+                ui.painter().circle_stroke(knob, 6.5, Stroke::new(2.0, Color32::WHITE));
+                ui.painter().circle_stroke(knob, 7.5, Stroke::new(1.0, Color32::BLACK));
+
+                ui.add_space(8.0);
+                let (hue_r, hue_resp) =
+                    ui.allocate_exact_size(Vec2::new(sv_w, 16.0), Sense::click_and_drag());
+                if w.color_hue_tex.is_none() {
+                    let img = build_hue_bar_image(256, 16, 8.0);
+                    let tex = ctx.load_texture("nb_write_cp_hue", img, TextureOptions::LINEAR);
+                    w.color_hue_tex = Some(tex);
+                }
+                if let Some(ref tex) = w.color_hue_tex {
+                    ui.painter().image(
+                        tex.id(),
+                        hue_r,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                ui.painter()
+                    .rect_stroke(hue_r, CornerRadius::same(8), Stroke::new(1.0, pal.outline), StrokeKind::Inside);
+                if hue_resp.dragged() || hue_resp.clicked() {
+                    if let Some(p) = hue_resp.interact_pointer_pos() {
+                        w.color_hsv_h = (((p.x - hue_r.min.x) / hue_r.width()).clamp(0.0, 1.0)) * 360.0;
+                        let (r, gg, b) = hsv_to_rgb(w.color_hsv_h, w.color_hsv_s, w.color_hsv_v);
+                        w.color_hex_input = format!("{r:02X}{gg:02X}{b:02X}");
+                    }
+                }
+                let hx = hue_r.min.x + (w.color_hsv_h / 360.0).clamp(0.0, 1.0) * hue_r.width();
+                ui.painter().circle_stroke(Pos2::new(hx, hue_r.center().y), 7.5, Stroke::new(2.0, Color32::WHITE));
+
+                ui.add_space(10.0);
+                let (cr, cgg, cb) = hsv_to_rgb(w.color_hsv_h, w.color_hsv_s, w.color_hsv_v);
+                let preview_col = Color32::from_rgb(cr, cgg, cb);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (sw, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                    ui.painter().rect(
+                        sw,
+                        CornerRadius::same(8),
+                        preview_col,
+                        Stroke::new(1.0, pal.outline),
+                        StrokeKind::Inside,
+                    );
+                    let hex_id = ui.make_persistent_id(("nb_wcol_hex", pass_tag));
+                    let hex_resp = render_centered_singleline(
+                        ui,
+                        pal,
+                        &mut w.color_hex_input,
+                        Vec2::new((sv_w - 38.0).max(80.0), 30.0),
+                        "FF8800",
+                        hex_id,
+                        Some("#"),
+                    );
+                    if hex_resp.changed() {
+                        if let Some((pr, pg, pb)) = parse_optional_hex_rgb(&w.color_hex_input) {
+                            let (h, s, v) = rgb_to_hsv(pr, pg, pb);
+                            w.color_hsv_h = h;
+                            w.color_hsv_s = s;
+                            w.color_hsv_v = v;
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.label(RichText::new(&presets_lbl).font(semibold(11.5)).color(pal.on_surface_muted));
+                ui.add_space(6.0);
+                let filament_swatches = [
+                    ("Negro", "1E1E1E"),
+                    ("Blanco", "FFFFFF"),
+                    ("Gris", "6B7280"),
+                    ("Rojo", "EF4444"),
+                    ("Naranja", "FF8800"),
+                    ("Amarillo", "FACC15"),
+                    ("Verde", "16A34A"),
+                    ("Azul", "2563EB"),
+                    ("Morado", "9333EA"),
+                ];
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(6.0);
+                    for (idx, (_, hex)) in filament_swatches.iter().enumerate() {
+                        let (sr, sgg, sb) = parse_hex_rgb(hex);
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                        let sel = w.color_hex_input.trim().trim_start_matches('#').eq_ignore_ascii_case(hex);
+                        ui.painter().circle_filled(r.center(), 11.5, Color32::from_rgb(sr, sgg, sb));
+                        ui.painter().circle_stroke(
+                            r.center(),
+                            12.0,
+                            Stroke::new(if sel || resp.hovered() { 2.0 } else { 1.0 }, if sel { pal.accent } else { pal.outline }),
+                        );
+                        if sel {
+                            paint_glyph(ui.painter(), r.center(), glyph::CHECK, 12.0, contrast_icon_color(sr, sgg, sb));
+                        }
+                        if resp.clicked() {
+                            w.color_hex_input = (*hex).to_string();
+                            let (h, s, v) = rgb_to_hsv(sr, sgg, sb);
+                            w.color_hsv_h = h;
+                            w.color_hsv_s = s;
+                            w.color_hsv_v = v;
+                        }
+                        let _ = idx;
+                    }
+                });
+            });
+    });
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(footer_rect);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let full_w = ui.available_width();
+        let gap = 8.0;
+        let half_w = ((full_w - gap) * 0.5).max(80.0);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), None, &cancel_lbl);
+            if cresp.clicked() {
+                *action = Some(WriteAction::BackToRecordForm);
+            }
+            ui.add_space(gap);
+            let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), sr, pal, true, sresp.hovered(), Some(glyph::CHECK), &apply_lbl);
+            if sresp.clicked() {
+                *action = Some(WriteAction::ApplyColorPicker);
+            }
+        });
+    });
+}
+
+fn render_right_write_progress(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    _pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (
+        rec_count,
+        total_bytes,
+        waiting,
+        write_busy,
+        last_result,
+        tap_title,
+        tap_sub_sync,
+        tap_sub_pcsc,
+        done_title,
+        fail_title,
+        cancel_lbl,
+        close_lbl,
+        retry_lbl,
+    ) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &g.tools_write;
+        let dev = snap.device_name.as_deref().unwrap_or("Android");
+        (
+            w.records.len(),
+            calculate_message_byte_size(&w.records),
+            w.waiting_for_tag,
+            w.write_busy,
+            w.last_result.clone(),
+            g.t("tools_write_tap_title").to_string(),
+            g.t_vars("tools_write_tap_sub_sync", &[("device", dev)]),
+            g.t("tools_write_tap_sub_pcsc").to_string(),
+            g.t("tools_write_done_title").to_string(),
+            g.t("tools_write_fail_title").to_string(),
+            g.t("tools_write_cancel").to_string(),
+            g.t("tools_write_close").to_string(),
+            g.t("tools_write_retry").to_string(),
+        )
+    };
+
+    let sync_ready = snap.tools_sync_enabled && snap.driver_online && snap.connected && !snap.paused;
+    let subtitle = if sync_ready { &tap_sub_sync } else { &tap_sub_pcsc };
+    let emerald = Color32::from_rgb(16, 185, 129);
+
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 42.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 80.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 60.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(body_rect);
+        let pill_txt = format!("{rec_count} NDEF · {total_bytes} bytes");
+        let pill_gal = ui.painter().layout_no_wrap(pill_txt, semibold(11.2), pal.on_surface_muted);
+        let pill_w = pill_gal.size().x + 20.0;
+        let pill_r = Rect::from_center_size(
+            Pos2::new(body_rect.center().x, body_rect.min.y + 18.0),
+            Vec2::new(pill_w, 24.0),
+        );
+        ui.painter().rect(
+            pill_r,
+            CornerRadius::same(12),
+            pal.surface_elevated,
+            Stroke::new(1.0, pal.outline),
+            StrokeKind::Inside,
+        );
+        let pdy = cap_center_offset_y(ui.painter(), &semibold(11.2));
+        ui.painter().galley(
+            Pos2::new(pill_r.center().x - pill_gal.size().x * 0.5, pill_r.center().y - pdy),
+            pill_gal,
+            pal.on_surface_muted,
+        );
+
+        let center_y = (body_rect.min.y + 38.0 + body_rect.max.y) * 0.5 - 26.0;
+        let radar_c = Pos2::new(body_rect.center().x, center_y);
+
+        match &last_result {
+            None => {
+                let is_detected = write_busy || (sync_ready && snap.live_tag_present);
+                let active_col = if is_detected { emerald } else { pal.accent };
+                let soft_fill = Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), 36);
+
+                // NfcRadarSignal: 2200ms ciclo continuo + dos anillos desfasados 400ms
+                let t_sec = ui.input(|i| i.time) as f32;
+                let phase1 = (t_sec / 2.2).fract();
+                let phase2 = ((t_sec - 0.40) / 2.2).rem_euclid(1.0);
+                for ph in [phase1, phase2] {
+                    let r = 42.0 + ph * 34.0;
+                    let alpha = ((1.0 - ph) * 110.0).round().clamp(0.0, 255.0) as u8;
+                    ui.painter().circle_stroke(
+                        radar_c,
+                        r,
+                        Stroke::new(
+                            2.2,
+                            Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), alpha),
+                        ),
+                    );
+                }
+                ui.ctx().request_repaint();
+
+                ui.painter().circle_filled(radar_c, 42.0, soft_fill);
+                ui.painter().circle_stroke(
+                    radar_c,
+                    42.0,
+                    Stroke::new(1.5, Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), 160)),
+                );
+                paint_glyph(ui.painter(), radar_c, glyph::NFC, 34.0, active_col);
+
+                let heading = if write_busy {
+                    if snap.lang_is_es { "Escribiendo etiqueta NFC..." } else { "Writing NFC tag..." }
+                } else {
+                    tap_title.as_str()
+                };
+                let hgal = ui.painter().layout_no_wrap(heading.to_string(), semibold(15.5), pal.on_surface);
+                ui.painter().galley(
+                    Pos2::new(body_rect.center().x - hgal.size().x * 0.5, radar_c.y + 62.0),
+                    hgal,
+                    pal.on_surface,
+                );
+                let sgal = ui.painter().layout(
+                    subtitle.clone(),
+                    FontId::proportional(11.8),
+                    pal.on_surface_muted,
+                    (body_rect.width() - 28.0).max(160.0),
+                );
+                ui.painter().galley(
+                    Pos2::new(body_rect.center().x - sgal.size().x * 0.5, radar_c.y + 88.0),
+                    sgal,
+                    pal.on_surface_muted,
+                );
+                let _ = waiting;
+            }
+            Some((ok, msg)) => {
+                let (bg, brd, fg, ic, heading) = if *ok {
+                    (
+                        Color32::from_rgba_unmultiplied(emerald.r(), emerald.g(), emerald.b(), 36),
+                        Color32::from_rgba_unmultiplied(emerald.r(), emerald.g(), emerald.b(), 150),
+                        emerald,
+                        glyph::CHECK_CIRCLE,
+                        done_title.as_str(),
+                    )
+                } else {
+                    (
+                        pal.red_soft,
+                        pal.red_border,
+                        pal.red_disconnect,
+                        glyph::ERROR,
+                        fail_title.as_str(),
+                    )
+                };
+                ui.painter().circle_filled(radar_c, 42.0, bg);
+                ui.painter().circle_stroke(radar_c, 42.0, Stroke::new(1.5, brd));
+                paint_glyph(ui.painter(), radar_c, ic, 36.0, fg);
+
+                let hgal = ui.painter().layout_no_wrap(heading.to_string(), semibold(15.5), pal.on_surface);
+                ui.painter().galley(
+                    Pos2::new(body_rect.center().x - hgal.size().x * 0.5, radar_c.y + 62.0),
+                    hgal,
+                    pal.on_surface,
+                );
+                let mgal = ui.painter().layout(
+                    msg.clone(),
+                    FontId::proportional(12.0),
+                    pal.on_surface_muted,
+                    (body_rect.width() - 28.0).max(160.0),
+                );
+                ui.painter().galley(
+                    Pos2::new(body_rect.center().x - mgal.size().x * 0.5, radar_c.y + 88.0),
+                    mgal,
+                    pal.on_surface_muted,
+                );
+            }
+        }
+    });
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(footer_rect);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let full_w = ui.available_width();
+        ui.add_space(6.0);
+        match &last_result {
+            None => {
+                let (cr, cresp) = ui.allocate_exact_size(Vec2::new(full_w, 34.0), Sense::click());
+                paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), None, &cancel_lbl);
+                if cresp.clicked() {
+                    *action = Some(WriteAction::CancelWait);
+                }
+            }
+            Some((true, _)) => {
+                let (cr, cresp) = ui.allocate_exact_size(Vec2::new(full_w, 34.0), Sense::click());
+                paint_centered_btn(ui.painter(), cr, pal, true, cresp.hovered(), Some(glyph::CHECK), &close_lbl);
+                if cresp.clicked() {
+                    *action = Some(WriteAction::DismissResult);
+                }
+            }
+            Some((false, _)) => {
+                let gap = 8.0;
+                let half_w = ((full_w - gap) * 0.5).max(80.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 34.0), Sense::click());
+                    paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), None, &close_lbl);
+                    if cresp.clicked() {
+                        *action = Some(WriteAction::DismissResult);
+                    }
+                    ui.add_space(gap);
+                    let (rr, rresp) = ui.allocate_exact_size(Vec2::new(half_w, 34.0), Sense::click());
+                    paint_centered_btn(ui.painter(), rr, pal, true, rresp.hovered(), Some(glyph::REFRESH), &retry_lbl);
+                    if rresp.clicked() {
+                        *action = Some(WriteAction::TriggerWriteNow);
+                    }
+                });
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+struct SyncFeatureBtnState {
+    enabled: bool,
+    active: bool,
+    hovered: bool,
+}
+
+fn paint_sync_feature_btn(
+    painter: &egui::Painter,
+    rect: Rect,
+    pal: &ThemePalette,
+    state: SyncFeatureBtnState,
+    icon_ch: char,
+    label: &str,
+) {
+    let (bg, border, fg) = if !state.enabled {
+        (
+            Color32::from_rgba_unmultiplied(pal.surface_elevated.r(), pal.surface_elevated.g(), pal.surface_elevated.b(), 130),
+            Color32::from_rgba_unmultiplied(pal.outline.r(), pal.outline.g(), pal.outline.b(), 120),
+            Color32::from_rgba_unmultiplied(pal.on_surface_muted.r(), pal.on_surface_muted.g(), pal.on_surface_muted.b(), 150),
+        )
+    } else if state.active {
+        (pal.accent_soft, pal.accent_border, pal.accent_on_soft)
+    } else if state.hovered {
+        (pal.surface_elevated, pal.accent_border, pal.on_surface)
+    } else {
+        (pal.surface, pal.outline, pal.on_surface)
+    };
+    painter.rect(rect, CornerRadius::same(8), bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    let font = semibold(12.0);
+    let max_lbl_w = (rect.width() - 36.0).max(60.0);
+    let gal = painter.layout_no_wrap(ellipsize(label, max_lbl_w, 12.0), font.clone(), fg);
+    let ic_w = 15.0;
+    let gap = 7.0;
+    let total = ic_w + gap + gal.size().x;
+    let sx = rect.center().x - total * 0.5;
+    paint_glyph(painter, Pos2::new(sx + ic_w * 0.5, rect.center().y), icon_ch, ic_w, fg);
+    let dy = cap_center_offset_y(painter, &font);
+    painter.galley(Pos2::new(sx + ic_w + gap, rect.center().y - dy), gal, fg);
 }
 
 fn render_right_profiles(
@@ -2305,58 +3403,69 @@ fn render_right_save_profile(
         *action = Some(WriteAction::BackRightToQueue);
     }
     ui.add_space(10.0);
+    let avail_rect = ui.available_rect_before_wrap();
+    let footer_h = 42.0;
+    let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 80.0);
+    let body_rect = Rect::from_min_max(
+        avail_rect.min,
+        Pos2::new(avail_rect.max.x, (footer_min_y - 6.0).max(avail_rect.min.y + 60.0)),
+    );
+    let footer_rect = Rect::from_min_max(
+        Pos2::new(avail_rect.min.x, footer_min_y),
+        avail_rect.max,
+    );
+    ui.allocate_rect(avail_rect, Sense::hover());
+
     let sp_name_id = ui.make_persistent_id(("nb_wsp_name", pass_tag));
     let sp_notes_id = ui.make_persistent_id(("nb_wsp_notes", pass_tag));
-    {
+    ui.scope_builder(egui::UiBuilder::new().max_rect(body_rect), |ui| {
+        ui.set_clip_rect(body_rect);
         let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut g.tools_write;
+        let fw = (ui.available_width() - 4.0).max(100.0);
         ui.label(RichText::new(&name_lbl).font(semibold(11.5)).color(pal.on_surface_muted));
-        ui.add_space(3.0);
-        ui.add_sized(
-            Vec2::new(ui.available_width() - 4.0, 28.0),
-            egui::TextEdit::singleline(&mut w.save_prof_name)
-                .id(sp_name_id)
-                .hint_text(&name_lbl),
-        );
+        ui.add_space(4.0);
+        render_centered_singleline(ui, pal, &mut w.save_prof_name, Vec2::new(fw, 30.0), &name_lbl, sp_name_id, None);
         ui.add_space(10.0);
         ui.label(RichText::new(&notes_lbl).font(semibold(11.5)).color(pal.on_surface_muted));
-        ui.add_space(3.0);
-        ui.add_sized(
-            Vec2::new(ui.available_width() - 4.0, 62.0),
-            egui::TextEdit::multiline(&mut w.save_prof_notes)
-                .id(sp_notes_id)
-                .hint_text(&notes_lbl),
-        );
-    }
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(format!("{rec_cnt} NDEF • {total_b} bytes"))
-            .size(11.5)
-            .color(pal.on_surface_muted),
-    );
-    ui.add_space(14.0);
-    let w = ui.available_width();
-    let half = ((w - 8.0) * 0.5).max(80.0);
-    ui.horizontal(|ui| {
-        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half, 32.0), Sense::click());
-        paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), None, &cancel_lbl);
-        if cresp.clicked() {
-            *action = Some(WriteAction::BackRightToQueue);
-        }
+        ui.add_space(4.0);
+        render_styled_multiline(ui, pal, &mut w.save_prof_notes, fw, 62.0, &notes_lbl, sp_notes_id);
         ui.add_space(8.0);
-        let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half, 32.0), Sense::click());
-        paint_centered_btn(
-            ui.painter(),
-            sr,
-            pal,
-            true,
-            sresp.hovered(),
-            Some(glyph::CHECK),
-            &save_lbl,
+        ui.label(
+            RichText::new(format!("{rec_cnt} NDEF • {total_b} bytes"))
+                .size(11.5)
+                .color(pal.on_surface_muted),
         );
-        if sresp.clicked() {
-            *action = Some(WriteAction::CommitSaveProfile);
-        }
+    });
+
+    ui.scope_builder(egui::UiBuilder::new().max_rect(footer_rect), |ui| {
+        ui.set_clip_rect(footer_rect);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width();
+        let half = ((w - 8.0) * 0.5).max(80.0);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half, 32.0), Sense::click());
+            paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), None, &cancel_lbl);
+            if cresp.clicked() {
+                *action = Some(WriteAction::BackRightToQueue);
+            }
+            ui.add_space(8.0);
+            let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half, 32.0), Sense::click());
+            paint_centered_btn(
+                ui.painter(),
+                sr,
+                pal,
+                true,
+                sresp.hovered(),
+                Some(glyph::CHECK),
+                &save_lbl,
+            );
+            if sresp.clicked() {
+                *action = Some(WriteAction::CommitSaveProfile);
+            }
+        });
     });
 }
 
@@ -2438,6 +3547,8 @@ fn handle_write_action(
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 let w = &mut g.tools_write;
                 w.picker_search.clear();
+                w.app_picker_show_phone = false;
+                w.file_picker_show_phone = false;
                 let rtype = w.form_type;
                 let need_wifi = rtype == NdefRecordType::WifiWsc && !w.wifi_loaded_once && !w.wifi_loading;
                 let need_bt = rtype == NdefRecordType::BluetoothOob && !w.bt_loaded_once && !w.bt_loading;
@@ -2457,6 +3568,41 @@ fn handle_write_action(
             }
             let _ = rtype;
         }
+        WriteAction::OpenCurrencyPicker => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.currency_search.clear();
+            g.tools_write.nav_right(WriteRightView::CurrencyPicker, 1.0);
+        }
+        WriteAction::OpenColorPicker(key) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            let raw = w.form_fields.get(key).cloned().unwrap_or_default();
+            let clean = raw.trim().trim_start_matches('#').to_ascii_uppercase();
+            let (r, gg, b) = parse_optional_hex_rgb(&clean).unwrap_or((255, 136, 0));
+            let (h, s, v) = rgb_to_hsv(r, gg, b);
+            w.color_picker_key = key.to_string();
+            w.color_hsv_h = h;
+            w.color_hsv_s = s;
+            w.color_hsv_v = v;
+            w.color_hex_input = if clean.len() == 6 { clean } else { format!("{r:02X}{gg:02X}{b:02X}") };
+            w.nav_right(WriteRightView::ColorPicker, 1.0);
+        }
+        WriteAction::ApplyColorPicker => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            let key = w.color_picker_key.clone();
+            let clean = w.color_hex_input.trim().trim_start_matches('#').to_ascii_uppercase();
+            let final_hex = if parse_optional_hex_rgb(&clean).is_some() {
+                clean
+            } else {
+                let (r, gg, b) = hsv_to_rgb(w.color_hsv_h, w.color_hsv_s, w.color_hsv_v);
+                format!("{r:02X}{gg:02X}{b:02X}")
+            };
+            if !key.is_empty() {
+                w.form_fields.insert(key, final_hex);
+            }
+            w.nav_right(WriteRightView::RecordForm, -1.0);
+        }
         WriteAction::BackToRecordForm => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
@@ -2468,9 +3614,7 @@ fn handle_write_action(
             if let Some((ek, ev)) = extra {
                 w.form_fields.insert(ek.to_string(), ev);
             }
-            if field != "currency" {
-                w.nav_right(WriteRightView::RecordForm, -1.0);
-            }
+            w.nav_right(WriteRightView::RecordForm, -1.0);
         }
         WriteAction::ApplyWifi(wp) => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
@@ -2519,6 +3663,21 @@ fn handle_write_action(
                 c.request_repaint();
             });
         }
+        WriteAction::ToggleAppPhoneList(show) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.app_picker_show_phone = show;
+            g.tools_write.picker_search.clear();
+        }
+        WriteAction::FetchPhoneApps => {
+            let g_ipc = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.app_picker_show_phone = true;
+                g.tools_write.picker_search.clear();
+                g.tools_write.phone_apps_loading = true;
+                g.ipc.clone()
+            };
+            let _ = g_ipc.request_remote_apps();
+        }
         WriteAction::PickFileForRecord => {
             let path = pick_open_file(
                 if snap.lang_is_es { "Seleccionar archivo" } else { "Select file" },
@@ -2531,6 +3690,35 @@ fn handle_write_action(
                 g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
             }
         }
+        WriteAction::ToggleFilePhoneList(show) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.file_picker_show_phone = show;
+            g.tools_write.picker_search.clear();
+        }
+        WriteAction::SetFileScope(scope) => {
+            let (ipc, sc) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_files_scope = scope.to_string();
+                g.tools_write.phone_files_loading = true;
+                g.tools_write.file_picker_show_phone = true;
+                (g.ipc.clone(), scope.to_string())
+            };
+            let _ = ipc.request_remote_files(sc);
+        }
+        WriteAction::FetchPhoneFiles => {
+            let (ipc, sc) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.file_picker_show_phone = true;
+                g.tools_write.phone_files_loading = true;
+                (g.ipc.clone(), g.tools_write.phone_files_scope.clone())
+            };
+            let _ = ipc.request_remote_files(sc);
+        }
+        WriteAction::ApplyRemoteFile(uri) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.form_fields.insert("url".to_string(), uri);
+            g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
+        }
         WriteAction::ToggleVerify => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tools_write.verify_after_write = !g.tools_write.verify_after_write;
@@ -2541,11 +3729,15 @@ fn handle_write_action(
         WriteAction::CancelWait => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tools_write.waiting_for_tag = false;
+            g.tools_write.write_busy = false;
             g.tools_write.last_sync_auto_uid = None;
+            g.tools_write.last_result = None;
+            g.tools_write.nav_right(WriteRightView::Queue, -1.0);
         }
         WriteAction::DismissResult => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
             g.tools_write.last_result = None;
+            g.tools_write.nav_right(WriteRightView::Queue, -1.0);
         }
         WriteAction::EnableSync => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
@@ -2811,6 +4003,8 @@ fn trigger_physical_write(
         let has_pcsc = !snap.pcsc_readers.is_empty();
 
         if !sync_ready && !has_pcsc {
+            g.tools_write.waiting_for_tag = false;
+            g.tools_write.write_busy = false;
             g.tools_write.last_result = Some((
                 false,
                 if snap.lang_is_es {
@@ -2819,6 +4013,7 @@ fn trigger_physical_write(
                     "Enable Sync or attach a USB PC/SC reader to write".to_string()
                 },
             ));
+            g.tools_write.nav_right(WriteRightView::WriteProgress, 1.0);
             return;
         }
 
@@ -2826,6 +4021,7 @@ fn trigger_physical_write(
             g.tools_write.write_busy = true;
             g.tools_write.waiting_for_tag = false;
             g.tools_write.last_result = None;
+            g.tools_write.nav_right(WriteRightView::WriteProgress, 1.0);
             let hex = encode_hex_upper(&bytes);
             if !g.ipc.request_write_tag(hex, verify) {
                 g.tools_write.write_busy = false;
@@ -2839,11 +4035,13 @@ fn trigger_physical_write(
             g.tools_write.write_busy = true;
             g.tools_write.waiting_for_tag = true;
             g.tools_write.last_result = None;
+            g.tools_write.nav_right(WriteRightView::WriteProgress, 1.0);
         } else {
-            // Sync listo sin etiqueta presente -> esperar etiqueta
+            // Sync listo sin etiqueta presente -> esperar etiqueta con radar animado
             g.tools_write.waiting_for_tag = true;
             g.tools_write.last_sync_auto_uid = None;
             g.tools_write.last_result = None;
+            g.tools_write.nav_right(WriteRightView::WriteProgress, 1.0);
             return;
         }
 
@@ -2942,6 +4140,21 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
         if !hce.success {
             g.tools_write.last_result = Some((false, hce.message));
         }
+    }
+
+    for apps in g.ipc.take_remote_apps() {
+        g.tools_write.phone_apps = apps;
+        g.tools_write.phone_apps_loading = false;
+        g.tools_write.phone_apps_loaded = true;
+        ctx.request_repaint();
+    }
+
+    for (scope, files) in g.ipc.take_remote_files() {
+        g.tools_write.phone_files_scope = scope;
+        g.tools_write.phone_files = files;
+        g.tools_write.phone_files_loading = false;
+        g.tools_write.phone_files_loaded = true;
+        ctx.request_repaint();
     }
 
     // Si estamos esperando etiqueta para escribir en modo Escribir:
@@ -3154,19 +4367,56 @@ fn render_search_box(
         pal.on_surface_muted,
     );
     let has_clear = !buf.is_empty();
-    let edit_r = Rect::from_min_max(
-        Pos2::new(r.min.x + 28.0, r.min.y + 4.0),
-        Pos2::new(r.max.x - if has_clear { 26.0 } else { 8.0 }, r.max.y - 4.0),
+    let left_x = r.min.x + 28.0;
+    let right_x = r.max.x - if has_clear { 26.0 } else { 8.0 };
+    let font = FontId::proportional(12.5);
+    let text_h = ui
+        .painter()
+        .layout_no_wrap("Xg".to_string(), font.clone(), pal.on_surface)
+        .size()
+        .y
+        .ceil()
+        .clamp(14.0, 24.0);
+    let text_rect = Rect::from_center_size(
+        Pos2::new((left_x + right_x) * 0.5, r.center().y),
+        Vec2::new((right_x - left_x).max(20.0), text_h),
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
-        ui.add_sized(
-            edit_r.size(),
-            egui::TextEdit::singleline(buf)
-                .id(id)
-                .frame(egui::Frame::NONE)
-                .hint_text(hint),
-        );
-    });
+    let hint_col = if pal.is_dark {
+        Color32::from_rgb(156, 163, 175)
+    } else {
+        pal.on_surface_muted
+    };
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.set_clip_rect(Rect::from_min_max(
+                Pos2::new(left_x, r.min.y + 2.0),
+                Pos2::new(right_x, r.max.y - 2.0),
+            ));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let te = ui.add_sized(
+                Vec2::new(text_rect.width(), text_h),
+                egui::TextEdit::singleline(buf)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .font(font.clone())
+                    .text_color(pal.on_surface)
+                    .hint_text(RichText::new(hint).font(font).color(hint_col))
+                    .clip_text(true),
+            );
+            if te.has_focus() {
+                ui.painter().rect_stroke(
+                    r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, pal.accent),
+                    StrokeKind::Inside,
+                );
+            }
+        },
+    );
     if has_clear {
         let cr = Rect::from_min_size(Pos2::new(r.max.x - 24.0, r.center().y - 10.0), Vec2::splat(20.0));
         let cresp = ui.interact(cr, id.with("clr"), Sense::click());
@@ -3181,6 +4431,194 @@ fn render_search_box(
             buf.clear();
         }
     }
+}
+
+fn render_centered_singleline(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    buf: &mut String,
+    size: Vec2,
+    hint: &str,
+    id: Id,
+    prefix: Option<&str>,
+) -> egui::Response {
+    let (box_r, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect(
+        box_r,
+        CornerRadius::same(8),
+        pal.surface,
+        Stroke::new(1.0, pal.outline),
+        StrokeKind::Inside,
+    );
+    let font = FontId::proportional(12.5);
+    let text_h = ui
+        .painter()
+        .layout_no_wrap("Xg".to_string(), font.clone(), pal.on_surface)
+        .size()
+        .y
+        .ceil()
+        .clamp(14.0, (size.y - 4.0).max(14.0));
+
+    let mut left_pad = 10.0;
+    if let Some(pfx) = prefix {
+        let pgal = ui
+            .painter()
+            .layout_no_wrap(pfx.to_string(), semibold(12.2), pal.on_surface_muted);
+        let pdy = cap_center_offset_y(ui.painter(), &semibold(12.2));
+        let pw = pgal.size().x;
+        ui.painter().galley(
+            Pos2::new(box_r.min.x + 10.0, box_r.center().y - pdy),
+            pgal,
+            pal.on_surface_muted,
+        );
+        left_pad = 10.0 + pw + 4.0;
+    }
+
+    let left_x = box_r.min.x + left_pad;
+    let right_x = box_r.max.x - 10.0;
+    let text_rect = Rect::from_center_size(
+        Pos2::new((left_x + right_x) * 0.5, box_r.center().y),
+        Vec2::new((right_x - left_x).max(20.0), text_h),
+    );
+    let hint_col = if pal.is_dark {
+        Color32::from_rgb(156, 163, 175)
+    } else {
+        pal.on_surface_muted
+    };
+    let mut inner_resp: Option<egui::Response> = None;
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(text_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            ui.set_clip_rect(Rect::from_min_max(
+                Pos2::new(left_x - 2.0, box_r.min.y + 2.0),
+                Pos2::new(right_x + 2.0, box_r.max.y - 2.0),
+            ));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let te = ui.add_sized(
+                Vec2::new(text_rect.width(), text_h),
+                egui::TextEdit::singleline(buf)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .font(font.clone())
+                    .text_color(pal.on_surface)
+                    .hint_text(RichText::new(hint).font(font).color(hint_col))
+                    .clip_text(true),
+            );
+            if te.has_focus() {
+                ui.painter().rect_stroke(
+                    box_r,
+                    CornerRadius::same(8),
+                    Stroke::new(1.0, pal.accent),
+                    StrokeKind::Inside,
+                );
+            }
+            inner_resp = Some(te);
+        },
+    );
+    inner_resp.unwrap()
+}
+
+fn render_styled_multiline(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    buf: &mut String,
+    w: f32,
+    h: f32,
+    hint: &str,
+    id: Id,
+) {
+    let (box_r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    ui.painter().rect(
+        box_r,
+        CornerRadius::same(8),
+        pal.surface,
+        Stroke::new(1.0, pal.outline),
+        StrokeKind::Inside,
+    );
+    let font = FontId::proportional(12.5);
+    let hint_col = if pal.is_dark {
+        Color32::from_rgb(156, 163, 175)
+    } else {
+        pal.on_surface_muted
+    };
+    let inner_r = box_r.shrink2(Vec2::new(10.0, 8.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(inner_r), |ui| {
+        ui.set_clip_rect(inner_r);
+        let te = ui.add_sized(
+            inner_r.size(),
+            egui::TextEdit::multiline(buf)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .margin(Margin::ZERO)
+                .font(font.clone())
+                .text_color(pal.on_surface)
+                .hint_text(RichText::new(hint).font(font).color(hint_col)),
+        );
+        if te.has_focus() {
+            ui.painter().rect_stroke(
+                box_r,
+                CornerRadius::same(8),
+                Stroke::new(1.0, pal.accent),
+                StrokeKind::Inside,
+            );
+        }
+    });
+}
+
+fn is_color_hex_key(key: &str) -> bool {
+    matches!(key, "colorHex" | "color2Hex" | "color3Hex" | "color4Hex")
+}
+
+fn parse_optional_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+        Some((r, g, b))
+    } else {
+        None
+    }
+}
+
+fn contrast_icon_color(r: u8, g: u8, b: u8) -> Color32 {
+    let lum = 0.2126 * (r as f32 / 255.0) + 0.7152 * (g as f32 / 255.0) + 0.0722 * (b as f32 / 255.0);
+    if lum > 0.55 {
+        Color32::from_rgb(20, 20, 24)
+    } else {
+        Color32::WHITE
+    }
+}
+
+fn paint_compact_btn(
+    painter: &egui::Painter,
+    rect: Rect,
+    pal: &ThemePalette,
+    primary: bool,
+    hovered: bool,
+    label: &str,
+) {
+    painter.rect(
+        rect,
+        CornerRadius::same(7),
+        if primary {
+            pal.accent
+        } else if hovered {
+            pal.surface_elevated
+        } else {
+            pal.surface
+        },
+        Stroke::new(1.0, if primary { pal.accent } else { pal.outline }),
+        StrokeKind::Inside,
+    );
+    let fg = if primary { pal.on_accent } else { pal.on_surface };
+    let font = semibold(11.2);
+    let gal = painter.layout_no_wrap(label.to_string(), font.clone(), fg);
+    let dy = cap_center_offset_y(painter, &font);
+    painter.galley(Pos2::new(rect.center().x - gal.size().x * 0.5, rect.center().y - dy), gal, fg);
 }
 
 fn paint_centered_btn(

@@ -52,6 +52,22 @@ pub enum IpcCommand {
     InspectAttachedTag,
     WriteAttachedTag { ndef_hex: String, verify: bool },
     SendHceCommand { enable: bool, ndef_hex: String, summary: String },
+    RequestRemoteApps,
+    RequestRemoteFiles { scope: String },
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct RemoteAppEntry {
+    pub name: String,
+    pub pkg: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct RemoteFileEntry {
+    pub name: String,
+    pub uri: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,6 +267,13 @@ pub enum IpcEvent {
         success: bool,
         active: bool,
         message: String,
+    },
+    RemoteAppsResult {
+        apps_json: String,
+    },
+    RemoteFilesResult {
+        scope: String,
+        files_json: String,
     },
     Error {
         message: String,

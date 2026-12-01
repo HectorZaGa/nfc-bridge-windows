@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub mod glyph {
     pub const ACCOUNT_BALANCE_WALLET: char = '\u{e850}';
     pub const ADD: char = '\u{e145}';
+    pub const ALL_INCLUSIVE: char = '\u{eb3d}';
     pub const ALTERNATE_EMAIL: char = '\u{e0e6}';
     pub const APPS: char = '\u{e5c3}';
     pub const ARROW_BACK: char = '\u{e5c4}';
@@ -54,11 +55,14 @@ pub mod glyph {
     pub const LIGHT_MODE: char = '\u{e518}';
     pub const LINK: char = '\u{e250}';
     pub const LINK_OFF: char = '\u{e16f}';
+    pub const LOCAL_FLORIST: char = '\u{e545}';
     pub const LOCATION_ON: char = '\u{f1db}';
+    pub const LOCK: char = '\u{e899}';
     pub const MEDICAL_SERVICES: char = '\u{f109}';
     pub const MEMORY: char = '\u{e322}';
     pub const MONEY: char = '\u{e57d}';
     pub const NFC: char = '\u{e1bb}';
+    pub const NFC_OFF: char = '\u{f369}';
     pub const OPEN_IN_NEW: char = '\u{e89e}';
     pub const PALETTE: char = '\u{e40a}';
     pub const PAUSE: char = '\u{e034}';
@@ -93,6 +97,7 @@ pub mod glyph {
     pub const USB_OFF: char = '\u{e4fa}';
     pub const VIDEOCAM: char = '\u{e04b}';
     pub const VIEW_IN_AR: char = '\u{efc9}';
+    pub const VOLUNTEER_ACTIVISM: char = '\u{ea70}';
     pub const WARNING: char = '\u{f083}';
     pub const WIFI: char = '\u{e63e}';
     pub const WIFI_FIND: char = '\u{eb31}';

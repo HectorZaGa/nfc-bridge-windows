@@ -8,6 +8,7 @@
 
 #![cfg(target_os = "windows")]
 
+pub mod brand_catalog_icons;
 mod brand_svg;
 pub mod icons;
 mod main_window;
@@ -366,7 +367,8 @@ fn spawn_state_sync_loop(
                 || last_upd.as_ref() != Some(&upd)
                 || ipc_bg.has_pending_inspected()
                 || ipc_bg.has_pending_write_results()
-                || ipc_bg.has_pending_hce_results();
+                || ipc_bg.has_pending_hce_results()
+                || ipc_bg.has_pending_remote_queries();
             if changed {
                 last_live = Some(st.clone());
                 last_upd = Some(upd.clone());

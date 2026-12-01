@@ -1,7 +1,8 @@
 use super::models::{
     load_ui_settings_for, save_ui_settings_for, DesktopLiveState, HceEmulationResultPayload,
     InvalidPairingNoticeState, IpcCommand, IpcEvent, IssuedQrData, PendingMobileSwitchState,
-    SyncUiSettings, TagInspectedPayload, TagWriteResultPayload, TransportSnapshotData,
+    RemoteAppEntry, RemoteFileEntry, SyncUiSettings, TagInspectedPayload,
+    TagWriteResultPayload, TransportSnapshotData,
 };
 use super::uri::{build_wifi_direct_qr_uri, normalize_hex_color};
 use crate::driver_manager::{DriverManager, DriverStatus, DRIVER_NAMED_PIPE};
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify, RwLock};
 use tracing::{info, warn};
+
+type PendingRemoteFilesQueue = Arc<StdMutex<Vec<(String, Vec<RemoteFileEntry>)>>>;
 
 #[derive(Clone)]
 pub struct DriverIpcClient {
@@ -26,6 +29,8 @@ pub struct DriverIpcClient {
     pending_inspected: Arc<StdMutex<Vec<TagInspectedPayload>>>,
     pending_write_results: Arc<StdMutex<Vec<TagWriteResultPayload>>>,
     pending_hce_results: Arc<StdMutex<Vec<HceEmulationResultPayload>>>,
+    pending_remote_apps: Arc<StdMutex<Vec<Vec<RemoteAppEntry>>>>,
+    pending_remote_files: PendingRemoteFilesQueue,
     last_auto_inspect_uid: Arc<StdMutex<Option<(String, Instant)>>>,
 }
 
@@ -58,6 +63,8 @@ impl DriverIpcClient {
             pending_inspected: Arc::new(StdMutex::new(Vec::new())),
             pending_write_results: Arc::new(StdMutex::new(Vec::new())),
             pending_hce_results: Arc::new(StdMutex::new(Vec::new())),
+            pending_remote_apps: Arc::new(StdMutex::new(Vec::new())),
+            pending_remote_files: Arc::new(StdMutex::new(Vec::new())),
             last_auto_inspect_uid: Arc::new(StdMutex::new(None)),
         }
     }
@@ -136,6 +143,56 @@ impl DriverIpcClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
+    }
+
+    pub fn take_remote_apps(&self) -> Vec<Vec<RemoteAppEntry>> {
+        let mut guard = self
+            .pending_remote_apps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn take_remote_files(&self) -> Vec<(String, Vec<RemoteFileEntry>)> {
+        let mut guard = self
+            .pending_remote_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn has_pending_remote_queries(&self) -> bool {
+        let has_apps = !self
+            .pending_remote_apps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        let has_files = !self
+            .pending_remote_files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        has_apps || has_files
+    }
+
+    pub fn request_remote_apps(&self) -> bool {
+        if let Ok(guard) = self.cmd_tx.try_lock() {
+            if let Some(ref tx) = *guard {
+                return tx.try_send(IpcCommand::RequestRemoteApps).is_ok();
+            }
+        }
+        false
+    }
+
+    pub fn request_remote_files(&self, scope: String) -> bool {
+        if let Ok(guard) = self.cmd_tx.try_lock() {
+            if let Some(ref tx) = *guard {
+                return tx
+                    .try_send(IpcCommand::RequestRemoteFiles { scope })
+                    .is_ok();
+            }
+        }
+        false
     }
 
     pub fn request_write_tag(&self, ndef_hex: String, verify: bool) -> bool {
@@ -909,6 +966,26 @@ impl DriverIpcClient {
                     active,
                     message,
                 });
+                self.state_notify.notify_waiters();
+            }
+            IpcEvent::RemoteAppsResult { apps_json } => {
+                let list: Vec<RemoteAppEntry> =
+                    serde_json::from_str(&apps_json).unwrap_or_default();
+                let mut guard = self
+                    .pending_remote_apps
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push(list);
+                self.state_notify.notify_waiters();
+            }
+            IpcEvent::RemoteFilesResult { scope, files_json } => {
+                let list: Vec<RemoteFileEntry> =
+                    serde_json::from_str(&files_json).unwrap_or_default();
+                let mut guard = self
+                    .pending_remote_files
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push((scope, list));
                 self.state_notify.notify_waiters();
             }
             IpcEvent::Error { message } => {

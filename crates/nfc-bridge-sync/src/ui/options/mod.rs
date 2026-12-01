@@ -1,6 +1,6 @@
 mod about;
 mod appearance;
-mod color_picker;
+pub(crate) mod color_picker;
 mod network;
 mod updates;
 

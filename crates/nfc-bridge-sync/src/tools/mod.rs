@@ -3,6 +3,7 @@
 //! historial persistente y lector PC/SC (`winscard.dll`).
 
 pub mod catalog;
+pub mod flags_data;
 pub mod history;
 pub mod model;
 pub mod ndef_encoder;

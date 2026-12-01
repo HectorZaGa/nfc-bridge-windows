@@ -38,6 +38,102 @@ impl BrandIcon {
 struct BrandTextureCache {
     aspects: HashMap<BrandIcon, f32>,
     textures: HashMap<(BrandIcon, usize, usize), TextureHandle>,
+    path_textures: HashMap<(String, usize, usize), TextureHandle>,
+    flag_textures: HashMap<String, TextureHandle>,
+}
+
+/// Pinta un vector SVG monocromo (viewBox 24x24, `pathData`) rasterizado a píxeles exactos SSAA 8x8.
+pub fn paint_brand_path_icon(
+    painter: &egui::Painter,
+    rect: Rect,
+    cache_key: &str,
+    path_d: &str,
+    color: Color32,
+) {
+    let ctx = painter.ctx().clone();
+    let ppp = ctx.pixels_per_point().max(0.5);
+    let fit = fit_aspect_rect(rect, 1.0);
+    let out_w = (fit.width() * ppp).round().clamp(8.0, 256.0) as usize;
+    let out_h = (fit.height() * ppp).round().clamp(8.0, 256.0) as usize;
+
+    let arc = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::sync::Arc<std::sync::Mutex<BrandTextureCache>>>(
+            egui::Id::unique("nb_brand_tex_cache"),
+        )
+        .clone()
+    });
+
+    let tex = {
+        let mut cache = arc.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (cache_key.to_string(), out_w, out_h);
+        if let Some(h) = cache.path_textures.get(&key) {
+            h.clone()
+        } else {
+            let polys = parse_and_flatten_path(path_d, 0.0, 0.0, out_w as f32 / 24.0, out_h as f32 / 24.0);
+            let groups = if polys.is_empty() {
+                Vec::new()
+            } else {
+                vec![PathGroup { polys, rule: FillRule::NonZero }]
+            };
+            let img = rasterize_groups_exact(&groups, out_w, out_h);
+            let handle = ctx.load_texture(format!("nb_bp_{cache_key}_{out_w}"), img, TextureOptions::LINEAR);
+            if cache.path_textures.len() > 256 {
+                cache.path_textures.clear();
+            }
+            cache.path_textures.insert(key, handle.clone());
+            handle
+        }
+    };
+
+    let snapped_min = Pos2::new(
+        (fit.center().x * ppp - out_w as f32 * 0.5).round() / ppp,
+        (fit.center().y * ppp - out_h as f32 * 0.5).round() / ppp,
+    );
+    let draw_rect = Rect::from_min_size(
+        snapped_min,
+        Vec2::new(out_w as f32 / ppp, out_h as f32 / ppp),
+    );
+    painter.image(
+        tex.id(),
+        draw_rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        color,
+    );
+}
+
+/// Pinta la bandera circular a color correspondiente al código de divisa (`USD`, `EUR`, `PEN`, ...).
+pub fn paint_currency_flag(painter: &egui::Painter, rect: Rect, currency_code: &str) -> bool {
+    let Some(rgba) = crate::tools::flags_data::flag_rgba_for_currency(currency_code) else {
+        return false;
+    };
+    let ctx = painter.ctx().clone();
+    let arc = ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<std::sync::Arc<std::sync::Mutex<BrandTextureCache>>>(
+            egui::Id::unique("nb_brand_tex_cache"),
+        )
+        .clone()
+    });
+    let code_u = currency_code.trim().to_ascii_uppercase();
+    let tex = {
+        let mut cache = arc.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = cache.flag_textures.get(&code_u) {
+            h.clone()
+        } else {
+            let dim = crate::tools::flags_data::FLAG_DIM;
+            let img = ColorImage::from_rgba_unmultiplied([dim, dim], rgba);
+            let h = ctx.load_texture(format!("nb_flag_{code_u}"), img, TextureOptions::LINEAR);
+            cache.flag_textures.insert(code_u, h.clone());
+            h
+        }
+    };
+    let fit = fit_aspect_rect(rect, 1.0);
+    painter.image(
+        tex.id(),
+        fit,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    true
 }
 
 /// Pinta un ícono oficial de marca dentro de `rect` manteniendo su relación de aspecto,
@@ -151,6 +247,10 @@ pub(crate) fn rasterize_svg_mask_exact(svg: &str, out_w: usize, out_h: usize) ->
         }
     }
 
+    rasterize_groups_exact(&flattened_paths, out_w, out_h)
+}
+
+fn rasterize_groups_exact(flattened_paths: &[PathGroup], out_w: usize, out_h: usize) -> ColorImage {
     let mut rgba = vec![0u8; out_w * out_h * 4];
     const SUB: usize = 8;
     let inv_samples = 1.0 / (SUB * SUB) as f32;
@@ -248,6 +348,8 @@ fn tokenize_path(d: &str) -> Vec<Token> {
     let bytes = d.as_bytes();
     let mut i = 0;
     let mut tokens = Vec::new();
+    let mut active_cmd = ' ';
+    let mut arc_arg = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
         if b.is_ascii_whitespace() || b == b',' {
@@ -255,7 +357,18 @@ fn tokenize_path(d: &str) -> Vec<Token> {
             continue;
         }
         if b.is_ascii_alphabetic() {
-            tokens.push(Token::Cmd(b as char));
+            active_cmd = b as char;
+            arc_arg = 0;
+            tokens.push(Token::Cmd(active_cmd));
+            i += 1;
+            continue;
+        }
+        if (active_cmd == 'A' || active_cmd == 'a')
+            && (arc_arg % 7 == 3 || arc_arg % 7 == 4)
+            && (b == b'0' || b == b'1')
+        {
+            tokens.push(Token::Num(if b == b'1' { 1.0 } else { 0.0 }));
+            arc_arg += 1;
             i += 1;
             continue;
         }
@@ -283,6 +396,9 @@ fn tokenize_path(d: &str) -> Vec<Token> {
         if i > start {
             if let Ok(v) = d[start..i].parse::<f32>() {
                 tokens.push(Token::Num(v));
+                if active_cmd == 'A' || active_cmd == 'a' {
+                    arc_arg += 1;
+                }
             }
         } else {
             i += 1;
@@ -457,6 +573,38 @@ fn parse_and_flatten_path(
                 last_quad_ctrl = Some((ax1, ay1));
                 last_cubic_ctrl = None;
             }
+            'A' => {
+                let (Some(rx), Some(ry), Some(rot), Some(la), Some(sw), Some(x), Some(y)) = (
+                    next_num(&mut idx),
+                    next_num(&mut idx),
+                    next_num(&mut idx),
+                    next_num(&mut idx),
+                    next_num(&mut idx),
+                    next_num(&mut idx),
+                    next_num(&mut idx),
+                ) else {
+                    break;
+                };
+                let (ax, ay) = if is_rel { (cx + x, cy + y) } else { (x, y) };
+                push_arc(
+                    &mut current,
+                    (cx, cy),
+                    rx,
+                    ry,
+                    rot,
+                    la.abs() > 0.5,
+                    sw.abs() > 0.5,
+                    (ax, ay),
+                    vx,
+                    vy,
+                    sx,
+                    sy,
+                );
+                cx = ax;
+                cy = ay;
+                last_cubic_ctrl = None;
+                last_quad_ctrl = None;
+            }
             _ => {
                 idx += 1;
             }
@@ -493,6 +641,83 @@ fn push_quad(out: &mut Vec<(f32, f32)>, p0: (f32, f32), p1: (f32, f32), p2: (f32
         let x = u * u * p0.0 + 2.0 * u * t * p1.0 + t * t * p2.0;
         let y = u * u * p0.1 + 2.0 * u * t * p1.1 + t * t * p2.1;
         out.push((x, y));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_arc(
+    out: &mut Vec<(f32, f32)>,
+    p0: (f32, f32),
+    mut rx: f32,
+    mut ry: f32,
+    phi_deg: f32,
+    large_arc: bool,
+    sweep: bool,
+    p1: (f32, f32),
+    vx: f32,
+    vy: f32,
+    sx: f32,
+    sy: f32,
+) {
+    let to_px = |x: f32, y: f32| -> (f32, f32) { ((x - vx) * sx, (y - vy) * sy) };
+    if (p0.0 - p1.0).abs() < 1e-6 && (p0.1 - p1.1).abs() < 1e-6 {
+        return;
+    }
+    rx = rx.abs();
+    ry = ry.abs();
+    if rx < 1e-6 || ry < 1e-6 {
+        out.push(to_px(p1.0, p1.1));
+        return;
+    }
+    let phi = phi_deg.to_radians();
+    let (sin_p, cos_p) = phi.sin_cos();
+    let dx2 = (p0.0 - p1.0) * 0.5;
+    let dy2 = (p0.1 - p1.1) * 0.5;
+    let x1p = cos_p * dx2 + sin_p * dy2;
+    let y1p = -sin_p * dx2 + cos_p * dy2;
+    let lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lam > 1.0 {
+        let s = lam.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    let mut coef = if den > 1e-9 { (num / den).sqrt() } else { 0.0 };
+    if large_arc == sweep {
+        coef = -coef;
+    }
+    let cxp = coef * (rx * y1p / ry);
+    let cyp = coef * (-ry * x1p / rx);
+    let cx = cos_p * cxp - sin_p * cyp + (p0.0 + p1.0) * 0.5;
+    let cy = sin_p * cxp + cos_p * cyp + (p0.1 + p1.1) * 0.5;
+
+    let ang = |ux: f32, uy: f32, vx_v: f32, vy_v: f32| -> f32 {
+        let dot = ux * vx_v + uy * vy_v;
+        let det = ux * vy_v - uy * vx_v;
+        det.atan2(dot)
+    };
+    let t1 = ang(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    let mut dt = ang(
+        (x1p - cxp) / rx,
+        (y1p - cyp) / ry,
+        (-x1p - cxp) / rx,
+        (-y1p - cyp) / ry,
+    );
+    if !sweep && dt > 0.0 {
+        dt -= std::f32::consts::TAU;
+    } else if sweep && dt < 0.0 {
+        dt += std::f32::consts::TAU;
+    }
+    let arc_px = ((rx * sx).max(ry * sy) * dt.abs()).max(4.0);
+    let steps = (arc_px * 1.5).ceil().clamp(8.0, 72.0) as usize;
+    for k in 1..=steps {
+        let t = t1 + dt * (k as f32 / steps as f32);
+        let px = rx * t.cos();
+        let py = ry * t.sin();
+        let x = cos_p * px - sin_p * py + cx;
+        let y = sin_p * px + cos_p * py + cy;
+        out.push(to_px(x, y));
     }
 }
 
@@ -580,5 +805,19 @@ mod tests {
         assert_eq!(img.size, [22, 12]);
         let has_fractional_aa = img.pixels.iter().any(|p| p.a() > 0 && p.a() < 255);
         assert!(has_fractional_aa, "Debe producir cobertura anti-aliasing suave 8x8 en tamaño UI pequeño");
+    }
+
+    #[test]
+    fn test_brand_catalog_arc_paths_rasterize_cleanly() {
+        for (kind, id) in [("social", "facebook"), ("social", "dribbble"), ("search", "google"), ("payment", "paypal")] {
+            let path_d = crate::ui::brand_catalog_icons::lookup_brand_path(kind, id)
+                .expect("catalog brand icon must exist");
+            let polys = parse_and_flatten_path(path_d, 0.0, 0.0, 2.0, 2.0);
+            assert!(!polys.is_empty(), "{kind}/{id} should produce polygons");
+            let img = rasterize_groups_exact(&[PathGroup { polys, rule: FillRule::NonZero }], 48, 48);
+            let opaque_count = img.pixels.iter().filter(|p| p.a() == 255).count();
+            assert!(opaque_count > 100, "{kind}/{id} expected substantial opaque fill, got {opaque_count}");
+            assert_eq!(alpha_at(&img, 0.0, 0.0), 0, "{kind}/{id} top-left corner should be transparent");
+        }
     }
 }

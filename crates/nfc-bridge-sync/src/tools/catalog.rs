@@ -660,6 +660,85 @@ pub static CURRENCY_CODES: &[&str] = &[
     "AED", "SAR", "ILS", "SGD", "HKD", "TWD", "THB", "PHP", "IDR", "MYR", "NZD",
 ];
 
+#[derive(Debug, Clone, Copy)]
+pub struct CurrencyPresetInfo {
+    pub code: &'static str,
+    pub name_es: &'static str,
+    pub name_en: &'static str,
+    pub country_es: &'static str,
+    pub country_en: &'static str,
+}
+
+impl CurrencyPresetInfo {
+    pub fn name(&self, is_es: bool) -> &'static str {
+        if is_es { self.name_es } else { self.name_en }
+    }
+    pub fn country(&self, is_es: bool) -> &'static str {
+        if is_es { self.country_es } else { self.country_en }
+    }
+}
+
+pub static CURRENCY_META: &[CurrencyPresetInfo] = &[
+    CurrencyPresetInfo { code: "USD", name_es: "Dólar estadounidense", name_en: "US Dollar", country_es: "Estados Unidos", country_en: "United States" },
+    CurrencyPresetInfo { code: "EUR", name_es: "Euro", name_en: "Euro", country_es: "Unión Europea", country_en: "European Union" },
+    CurrencyPresetInfo { code: "PEN", name_es: "Sol peruano", name_en: "Peruvian Sol", country_es: "Perú", country_en: "Peru" },
+    CurrencyPresetInfo { code: "GBP", name_es: "Libra esterlina", name_en: "British Pound", country_es: "Reino Unido", country_en: "United Kingdom" },
+    CurrencyPresetInfo { code: "JPY", name_es: "Yen japonés", name_en: "Japanese Yen", country_es: "Japón", country_en: "Japan" },
+    CurrencyPresetInfo { code: "MXN", name_es: "Peso mexicano", name_en: "Mexican Peso", country_es: "México", country_en: "Mexico" },
+    CurrencyPresetInfo { code: "COP", name_es: "Peso colombiano", name_en: "Colombian Peso", country_es: "Colombia", country_en: "Colombia" },
+    CurrencyPresetInfo { code: "CLP", name_es: "Peso chileno", name_en: "Chilean Peso", country_es: "Chile", country_en: "Chile" },
+    CurrencyPresetInfo { code: "ARS", name_es: "Peso argentino", name_en: "Argentine Peso", country_es: "Argentina", country_en: "Argentina" },
+    CurrencyPresetInfo { code: "BRL", name_es: "Real brasileño", name_en: "Brazilian Real", country_es: "Brasil", country_en: "Brazil" },
+    CurrencyPresetInfo { code: "CAD", name_es: "Dólar canadiense", name_en: "Canadian Dollar", country_es: "Canadá", country_en: "Canada" },
+    CurrencyPresetInfo { code: "AUD", name_es: "Dólar australiano", name_en: "Australian Dollar", country_es: "Australia", country_en: "Australia" },
+    CurrencyPresetInfo { code: "CHF", name_es: "Franco suizo", name_en: "Swiss Franc", country_es: "Suiza", country_en: "Switzerland" },
+    CurrencyPresetInfo { code: "CNY", name_es: "Yuan chino", name_en: "Chinese Yuan", country_es: "China", country_en: "China" },
+    CurrencyPresetInfo { code: "KRW", name_es: "Won surcoreano", name_en: "South Korean Won", country_es: "Corea del Sur", country_en: "South Korea" },
+    CurrencyPresetInfo { code: "INR", name_es: "Rupia india", name_en: "Indian Rupee", country_es: "India", country_en: "India" },
+    CurrencyPresetInfo { code: "BOB", name_es: "Boliviano", name_en: "Bolivian Boliviano", country_es: "Bolivia", country_en: "Bolivia" },
+    CurrencyPresetInfo { code: "UYU", name_es: "Peso uruguayo", name_en: "Uruguayan Peso", country_es: "Uruguay", country_en: "Uruguay" },
+    CurrencyPresetInfo { code: "PYG", name_es: "Guaraní paraguayo", name_en: "Paraguayan Guarani", country_es: "Paraguay", country_en: "Paraguay" },
+    CurrencyPresetInfo { code: "DOP", name_es: "Peso dominicano", name_en: "Dominican Peso", country_es: "República Dominicana", country_en: "Dominican Republic" },
+    CurrencyPresetInfo { code: "CRC", name_es: "Colón costarricense", name_en: "Costa Rican Colón", country_es: "Costa Rica", country_en: "Costa Rica" },
+    CurrencyPresetInfo { code: "GTQ", name_es: "Quetzal guatemalteco", name_en: "Guatemalan Quetzal", country_es: "Guatemala", country_en: "Guatemala" },
+    CurrencyPresetInfo { code: "HNL", name_es: "Lempira hondureño", name_en: "Honduran Lempira", country_es: "Honduras", country_en: "Honduras" },
+    CurrencyPresetInfo { code: "NIO", name_es: "Córdoba nicaragüense", name_en: "Nicaraguan Córdoba", country_es: "Nicaragua", country_en: "Nicaragua" },
+    CurrencyPresetInfo { code: "PAB", name_es: "Balboa panameño", name_en: "Panamanian Balboa", country_es: "Panamá", country_en: "Panama" },
+    CurrencyPresetInfo { code: "VES", name_es: "Bolívar venezolano", name_en: "Venezuelan Bolívar", country_es: "Venezuela", country_en: "Venezuela" },
+    CurrencyPresetInfo { code: "SEK", name_es: "Corona sueca", name_en: "Swedish Krona", country_es: "Suecia", country_en: "Sweden" },
+    CurrencyPresetInfo { code: "NOK", name_es: "Corona noruega", name_en: "Norwegian Krone", country_es: "Noruega", country_en: "Norway" },
+    CurrencyPresetInfo { code: "DKK", name_es: "Corona danesa", name_en: "Danish Krone", country_es: "Dinamarca", country_en: "Denmark" },
+    CurrencyPresetInfo { code: "PLN", name_es: "Złoty polaco", name_en: "Polish Złoty", country_es: "Polonia", country_en: "Poland" },
+    CurrencyPresetInfo { code: "CZK", name_es: "Corona checa", name_en: "Czech Koruna", country_es: "República Checa", country_en: "Czechia" },
+    CurrencyPresetInfo { code: "HUF", name_es: "Forinto húngaro", name_en: "Hungarian Forint", country_es: "Hungría", country_en: "Hungary" },
+    CurrencyPresetInfo { code: "RON", name_es: "Leu rumano", name_en: "Romanian Leu", country_es: "Rumanía", country_en: "Romania" },
+    CurrencyPresetInfo { code: "TRY", name_es: "Lira turca", name_en: "Turkish Lira", country_es: "Turquía", country_en: "Turkey" },
+    CurrencyPresetInfo { code: "RUB", name_es: "Rublo ruso", name_en: "Russian Ruble", country_es: "Rusia", country_en: "Russia" },
+    CurrencyPresetInfo { code: "ZAR", name_es: "Rand sudafricano", name_en: "South African Rand", country_es: "Sudáfrica", country_en: "South Africa" },
+    CurrencyPresetInfo { code: "AED", name_es: "Dírham emiratí", name_en: "UAE Dirham", country_es: "Emiratos Árabes Unidos", country_en: "United Arab Emirates" },
+    CurrencyPresetInfo { code: "SAR", name_es: "Riyal saudí", name_en: "Saudi Riyal", country_es: "Arabia Saudita", country_en: "Saudi Arabia" },
+    CurrencyPresetInfo { code: "ILS", name_es: "Nuevo séquel", name_en: "Israeli New Shekel", country_es: "Israel", country_en: "Israel" },
+    CurrencyPresetInfo { code: "SGD", name_es: "Dólar de Singapur", name_en: "Singapore Dollar", country_es: "Singapur", country_en: "Singapore" },
+    CurrencyPresetInfo { code: "HKD", name_es: "Dólar de Hong Kong", name_en: "Hong Kong Dollar", country_es: "Hong Kong", country_en: "Hong Kong" },
+    CurrencyPresetInfo { code: "TWD", name_es: "Nuevo dólar taiwanés", name_en: "New Taiwan Dollar", country_es: "Taiwán", country_en: "Taiwan" },
+    CurrencyPresetInfo { code: "THB", name_es: "Baht tailandés", name_en: "Thai Baht", country_es: "Tailandia", country_en: "Thailand" },
+    CurrencyPresetInfo { code: "PHP", name_es: "Peso filipino", name_en: "Philippine Peso", country_es: "Filipinas", country_en: "Philippines" },
+    CurrencyPresetInfo { code: "IDR", name_es: "Rupia indonesia", name_en: "Indonesian Rupiah", country_es: "Indonesia", country_en: "Indonesia" },
+    CurrencyPresetInfo { code: "MYR", name_es: "Ringgit malayo", name_en: "Malaysian Ringgit", country_es: "Malasia", country_en: "Malaysia" },
+    CurrencyPresetInfo { code: "NZD", name_es: "Dólar neozelandés", name_en: "New Zealand Dollar", country_es: "Nueva Zelanda", country_en: "New Zealand" },
+];
+
+pub fn preset_fallback_glyph(preset_id: &str) -> char {
+    match preset_id {
+        "custom" => glyph::TUNE,
+        "lydia" => glyph::ACCOUNT_BALANCE_WALLET,
+        "tipeee" => glyph::VOLUNTEER_ACTIVISM,
+        "unitlink" => glyph::ALL_INCLUSIVE,
+        "icq" => glyph::LOCAL_FLORIST,
+        _ => glyph::PUBLIC,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct WifiProfileInfo {
     pub ssid: String,
