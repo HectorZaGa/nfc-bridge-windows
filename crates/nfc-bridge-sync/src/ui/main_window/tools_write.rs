@@ -15,7 +15,7 @@ use super::super::theme::{hsv_to_rgb, parse_hex_rgb, rgb_to_hsv, ThemePalette};
 use super::super::widgets::toggle_switch;
 use crate::ipc::{IpcCommand, RemoteAppEntry, RemoteContactEntry, RemoteFileEntry};
 use crate::tools::{
-    apps_cache::{decode_app_icon_rgba, load_cached_apps, save_cached_apps},
+    apps_cache::{decode_app_icon_rgba_for_size, load_cached_apps, save_cached_apps},
     catalog::{
         enumerate_windows_bluetooth_devices, enumerate_windows_wifi_profiles, meta_for_type,
         picker_symbol_for_type, pick_open_file, pick_save_file, preset_fallback_glyph,
@@ -2737,28 +2737,41 @@ fn render_right_picker(
                             let ic_box = Rect::from_center_size(Pos2::new(r.min.x + 22.0, r.center().y), Vec2::splat(28.0));
                             let mut painted_icon = false;
                             if !app.icon_rgba_b64.is_empty() {
+                                let ppp = ctx.pixels_per_point().max(1.0);
+                                let target_px = (28.0 * ppp).round().clamp(24.0, 96.0) as usize;
+                                let cache_key = format!("{}@{}", app.pkg, target_px);
                                 let tex_opt = {
                                     let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                                     let w = &mut g.tools_write;
-                                    if let Some(t) = w.app_icon_textures.get(&app.pkg) {
+                                    if let Some(t) = w.app_icon_textures.get(&cache_key) {
                                         Some(t.clone())
-                                    } else if let Some((iw, ih, rgba)) = decode_app_icon_rgba(&app.icon_rgba_b64) {
+                                    } else if let Some((iw, ih, rgba)) =
+                                        decode_app_icon_rgba_for_size(&app.icon_rgba_b64, target_px)
+                                    {
                                         let img = ColorImage::from_rgba_unmultiplied([iw, ih], &rgba);
                                         let tex = ctx.load_texture(
-                                            format!("nb_app_ico_{}", app.pkg),
+                                            format!("nb_app_ico_{}_{}", app.pkg, target_px),
                                             img,
                                             TextureOptions::LINEAR,
                                         );
-                                        w.app_icon_textures.insert(app.pkg.clone(), tex.clone());
+                                        w.app_icon_textures.insert(cache_key, tex.clone());
                                         Some(tex)
                                     } else {
                                         None
                                     }
                                 };
                                 if let Some(tex) = tex_opt {
+                                    let draw_size = (target_px as f32) / ppp;
+                                    let half = draw_size * 0.5;
+                                    let px_left = ((ic_box.center().x - half) * ppp).round() / ppp;
+                                    let px_top = ((ic_box.center().y - half) * ppp).round() / ppp;
+                                    let img_rect = Rect::from_min_size(
+                                        Pos2::new(px_left, px_top),
+                                        Vec2::splat(draw_size),
+                                    );
                                     ui.painter().image(
                                         tex.id(),
-                                        Rect::from_center_size(ic_box.center(), Vec2::splat(26.0)),
+                                        img_rect,
                                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                                         Color32::WHITE,
                                     );
@@ -5530,9 +5543,11 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
                     updated_pkgs.push(app.pkg.clone());
                 }
             }
-            for pkg in updated_pkgs {
-                g.tools_write.app_icon_textures.remove(&pkg);
-            }
+            let updated_set: std::collections::HashSet<String> = updated_pkgs.into_iter().collect();
+            g.tools_write.app_icon_textures.retain(|k, _| {
+                let base = k.split('@').next().unwrap_or(k.as_str());
+                !updated_set.contains(base)
+            });
             save_cached_apps(&g.tools_write.phone_apps);
             ctx.request_repaint();
         }
