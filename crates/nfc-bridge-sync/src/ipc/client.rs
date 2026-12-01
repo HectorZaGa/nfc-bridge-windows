@@ -24,6 +24,7 @@ pub struct DriverIpcClient {
     state_notify: Arc<Notify>,
     auto_inspect_tags: Arc<AtomicBool>,
     pending_inspected: Arc<StdMutex<Vec<TagInspectedPayload>>>,
+    last_auto_inspect_uid: Arc<StdMutex<Option<(String, Instant)>>>,
 }
 
 impl Default for DriverIpcClient {
@@ -53,11 +54,36 @@ impl DriverIpcClient {
             state_notify: Arc::new(Notify::new()),
             auto_inspect_tags: Arc::new(AtomicBool::new(false)),
             pending_inspected: Arc::new(StdMutex::new(Vec::new())),
+            last_auto_inspect_uid: Arc::new(StdMutex::new(None)),
         }
     }
 
     pub fn set_auto_inspect_tags(&self, enabled: bool) {
         self.auto_inspect_tags.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn request_auto_inspect(&self, uid: &str) {
+        let uid_upper = uid.trim().to_ascii_uppercase();
+        if uid_upper.is_empty() {
+            return;
+        }
+        {
+            let mut guard = self
+                .last_auto_inspect_uid
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some((ref prev_uid, prev_at)) = *guard {
+                if prev_uid == &uid_upper && prev_at.elapsed() < Duration::from_secs(6) {
+                    return;
+                }
+            }
+            *guard = Some((uid_upper, Instant::now()));
+        }
+        if let Ok(guard) = self.cmd_tx.try_lock() {
+            if let Some(ref tx) = *guard {
+                let _ = tx.try_send(IpcCommand::InspectAttachedTag);
+            }
+        }
     }
 
     pub fn take_inspected_tags(&self) -> Vec<TagInspectedPayload> {
@@ -697,6 +723,13 @@ impl DriverIpcClient {
                     st.tag_uid = None;
                     st.tag_technologies.clear();
                 }
+                {
+                    let mut guard = self
+                        .last_auto_inspect_uid
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *guard = None;
+                }
                 info!("[Driver] Dispositivo móvil desconectado.");
             }
             IpcEvent::LatencyUpdated { latency_ms } => {
@@ -728,11 +761,7 @@ impl DriverIpcClient {
                 };
                 info!("[Driver] Etiqueta NFC detectada: {}", tag_type);
                 if self.auto_inspect_tags.load(Ordering::Relaxed) {
-                    if let Ok(guard) = self.cmd_tx.try_lock() {
-                        if let Some(ref tx) = *guard {
-                            let _ = tx.try_send(IpcCommand::InspectAttachedTag);
-                        }
-                    }
+                    self.request_auto_inspect(&uid);
                 }
             }
             IpcEvent::TagInspected {
@@ -776,6 +805,13 @@ impl DriverIpcClient {
                     st.tag_present = false;
                     st.tag_uid = None;
                     st.tag_technologies.clear();
+                }
+                {
+                    let mut guard = self
+                        .last_auto_inspect_uid
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *guard = None;
                 }
                 info!("[Driver] Etiqueta NFC retirada del campo.");
             }

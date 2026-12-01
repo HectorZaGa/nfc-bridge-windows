@@ -187,7 +187,6 @@ pub fn run_desktop_ui(
         tools_read_history: initial_history,
         tools_selected_scan_id: initial_selected_scan,
         tools_read_raw_expanded: false,
-        last_auto_inspected_uid: None,
         logs_errors_only: false,
         logs_export_msg: None,
     }));
@@ -512,19 +511,7 @@ impl NfcBridgeEguiApp {
 
         if in_read {
             if let Some(ref uid) = sync_uid {
-                let need_auto = g
-                    .last_auto_inspected_uid
-                    .as_ref()
-                    .is_none_or(|(prev_u, at)| prev_u != uid || at.elapsed() > Duration::from_secs(6));
-                if need_auto {
-                    g.last_auto_inspected_uid = Some((uid.clone(), Instant::now()));
-                    let ipc = g.ipc.clone();
-                    g.rt.spawn(async move {
-                        let _ = ipc.send_command(IpcCommand::InspectAttachedTag).await;
-                    });
-                }
-            } else {
-                g.last_auto_inspected_uid = None;
+                g.ipc.request_auto_inspect(uid);
             }
         }
 
@@ -553,13 +540,25 @@ impl NfcBridgeEguiApp {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
+        let mut added = false;
         for (i, dump) in ipc_dumps.into_iter().chain(pcsc_dumps).enumerate() {
-            let scan = build_scan_result(dump, lang_is_es, now_ms + i as u64);
+            let ts = now_ms + i as u64;
+            let scan = build_scan_result(dump, lang_is_es, ts);
+            let is_dup = g.tools_read_history.first().is_some_and(|prev| {
+                prev.uid_hex.eq_ignore_ascii_case(&scan.uid_hex)
+                    && ts.saturating_sub(prev.timestamp_unix_ms) < 800
+            });
+            if is_dup {
+                continue;
+            }
             let id = push_scan_to_history(&mut g.tools_read_history, scan, MAX_READ_HISTORY);
             g.tools_selected_scan_id = Some(id);
             g.tools_read_raw_expanded = false;
+            added = true;
         }
-        save_read_history(&g.tools_read_history);
+        if added {
+            save_read_history(&g.tools_read_history);
+        }
     }
 }
 

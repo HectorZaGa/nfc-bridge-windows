@@ -173,16 +173,16 @@ fn format_memory_summary(
     match family {
         ChipFamily::MifareClassic1k => {
             if lang_is_es {
-                "1 kB : 16 sectores × 4 bloques (16 B/bloque)".to_string()
+                "1 kB · 16 sect × 4 bloq (16 B)".to_string()
             } else {
-                "1 kB : 16 sectors × 4 blocks (16 B/block)".to_string()
+                "1 kB · 16 sect × 4 blk (16 B)".to_string()
             }
         }
         ChipFamily::MifareClassic4k => {
             if lang_is_es {
-                "4 kB : 40 sectores (16 B/bloque)".to_string()
+                "4 kB · 40 sect (16 B/bloq)".to_string()
             } else {
-                "4 kB : 40 sectors (16 B/block)".to_string()
+                "4 kB · 40 sect (16 B/blk)".to_string()
             }
         }
         ChipFamily::Ntag210
@@ -201,9 +201,9 @@ fn format_memory_summary(
         | ChipFamily::MifareUltralightC => {
             if total_pages > 0 {
                 if lang_is_es {
-                    format!("{user_bytes} B útiles : {total_pages} páginas ({page_size} B/pág)")
+                    format!("{user_bytes} B · {total_pages} págs ({page_size} B)")
                 } else {
-                    format!("{user_bytes} B usable : {total_pages} pages ({page_size} B/page)")
+                    format!("{user_bytes} B · {total_pages} pages ({page_size} B)")
                 }
             } else {
                 String::new()
@@ -212,9 +212,9 @@ fn format_memory_summary(
         ChipFamily::St25Tv | ChipFamily::Iso15693 => {
             if total_pages > 0 {
                 if lang_is_es {
-                    format!("{user_bytes} B útiles : {total_pages} bloques ({page_size} B/bloque)")
+                    format!("{user_bytes} B · {total_pages} bloq ({page_size} B)")
                 } else {
-                    format!("{user_bytes} B usable : {total_pages} blocks ({page_size} B/block)")
+                    format!("{user_bytes} B · {total_pages} blk ({page_size} B)")
                 }
             } else if user_bytes > 0 {
                 format!("{user_bytes} B")

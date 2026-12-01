@@ -678,6 +678,7 @@ fn render_scan_detail_panel(
 
     let (
         in_field_lbl,
+        std_lbl,
         tech_lbl,
         atqa_sak_lbl,
         hist_lbl,
@@ -727,6 +728,7 @@ fn render_scan_detail_panel(
         };
         (
             g.t("tools_read_in_field").to_string(),
+            g.t("tools_read_std_label").to_string(),
             g.t("tools_read_tech_label").to_string(),
             g.t("tools_read_atqa_sak_label").to_string(),
             hist_lbl,
@@ -749,10 +751,6 @@ fn render_scan_detail_panel(
                 .font(semibold(16.0))
                 .color(pal.on_surface),
         );
-        if !scan.tag_standard_label.is_empty() {
-            ui.add_space(4.0);
-            paint_inline_capsule(ui, &scan.tag_standard_label, false, pal);
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             paint_status_badge(ui, &rw_badge, scan.is_writable, pal);
             if is_live {
@@ -843,6 +841,9 @@ fn render_scan_detail_panel(
                 .inner_margin(Margin::same(10))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    if !scan.tag_standard_label.is_empty() {
+                        kv_row(ui, pal, &std_lbl, &scan.tag_standard_label, false);
+                    }
                     let techs_str = if scan.technologies.is_empty() {
                         "-".to_string()
                     } else {
@@ -879,9 +880,6 @@ fn render_scan_detail_panel(
                             format!("{} / {} B", scan.used_ndef_bytes, cap_max)
                         };
                         kv_row(ui, pal, &cap_lbl, &cap_val, false);
-                        if !scan.memory_summary.is_empty() {
-                            kv_row(ui, pal, &mem_lbl, &scan.memory_summary, false);
-                        }
                         if cap_max > 0 {
                             let pct = (scan.used_ndef_bytes as f32 / cap_max as f32).clamp(0.0, 1.0);
                             let (bar_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());
@@ -895,6 +893,9 @@ fn render_scan_detail_panel(
                                 );
                             }
                         }
+                    }
+                    if !scan.memory_summary.is_empty() {
+                        kv_row(ui, pal, &mem_lbl, &scan.memory_summary, false);
                     }
                     kv_row(ui, pal, &prot_lbl, &prot_val, false);
                 });
