@@ -115,6 +115,7 @@ pub(crate) struct ToolsWriteState {
     pub phone_apps: Vec<RemoteAppEntry>,
     pub phone_apps_loading: bool,
     pub phone_apps_loaded: bool,
+    pub phone_apps_req_at: Option<Instant>,
     pub app_link_mode: bool,
     pub app_icon_textures: HashMap<String, TextureHandle>,
 
@@ -122,12 +123,15 @@ pub(crate) struct ToolsWriteState {
     pub phone_files_scope: String,
     pub phone_files_loading: bool,
     pub phone_files_loaded: bool,
+    pub phone_files_req_at: Option<Instant>,
     pub file_picker_show_phone: bool,
 
     // Contactos recuperados desde Android / Google Contacts: SOLO EN MEMORIA (nunca se guardan en disco).
     pub phone_contacts: Vec<RemoteContactEntry>,
     pub phone_contacts_loading: bool,
+    pub phone_contacts_req_at: Option<Instant>,
     pub phone_contacts_perm_missing: bool,
+    pub phone_sync_error: Option<String>,
     pub google_contacts: Vec<RemoteContactEntry>,
     pub google_contacts_loading: bool,
     pub google_contacts_error: Option<String>,
@@ -224,16 +228,20 @@ impl ToolsWriteState {
             phone_apps_loaded: !cached_apps.is_empty(),
             phone_apps: cached_apps,
             phone_apps_loading: false,
+            phone_apps_req_at: None,
             app_link_mode: false,
             app_icon_textures: HashMap::new(),
             phone_files: Vec::new(),
             phone_files_scope: "downloads".to_string(),
             phone_files_loading: false,
             phone_files_loaded: false,
+            phone_files_req_at: None,
             file_picker_show_phone: false,
             phone_contacts: Vec::new(),
             phone_contacts_loading: false,
+            phone_contacts_req_at: None,
             phone_contacts_perm_missing: false,
+            phone_sync_error: None,
             google_contacts: Vec::new(),
             google_contacts_loading: false,
             google_contacts_error: None,
@@ -539,7 +547,7 @@ pub(crate) fn render_tools_write_tab(
     let avail = ui.available_rect_before_wrap();
     let col_gap = 12.0;
     let avail_w = avail.width().max(600.0);
-    let left_w = ((avail_w - col_gap) * (1.27 / 2.20)).floor().clamp(310.0, 480.0);
+    let left_w = ((avail_w - col_gap) * (1.16 / 2.20)).floor().clamp(310.0, 480.0);
     let right_w = (avail_w - left_w - col_gap).max(240.0);
 
     let left_rect = Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
@@ -1568,17 +1576,35 @@ fn render_right_queue(
                         ui.painter().circle_filled(ic_pos, 13.0, pal.accent_soft);
                         paint_glyph(ui.painter(), ic_pos, meta.symbol, 14.0, pal.accent_on_soft);
 
-                        let actions_w = 88.0;
+                        let actions_w = 68.0;
                         let text_max_w = (r.width() - 44.0 - actions_w).max(60.0);
-                        ui.painter().text(
-                            Pos2::new(r.min.x + 40.0, r.min.y + 8.0),
-                            egui::Align2::LEFT_TOP,
-                            meta.title(snap.lang_is_es),
-                            semibold(12.2),
+                        let title_txt = meta.title(snap.lang_is_es);
+                        let sz_txt = format!(" \u{2022} {raw_len} B");
+                        let sz_font = FontId::proportional(11.0);
+                        let sz_gal = ui.painter().layout_no_wrap(sz_txt, sz_font.clone(), pal.on_surface_muted);
+                        let title_font = semibold(12.2);
+                        let title_max_w = (text_max_w - sz_gal.size().x - 2.0).max(40.0);
+                        let title_gal = ui.painter().layout_no_wrap(
+                            ellipsize(title_txt, title_max_w, 12.2),
+                            title_font.clone(),
                             pal.on_surface,
                         );
+                        let sz_x = r.min.x + 40.0 + title_gal.size().x;
+                        let title_dy = cap_center_offset_y(ui.painter(), &title_font);
+                        let sz_dy = cap_center_offset_y(ui.painter(), &sz_font);
+                        let row1_y = r.min.y + 15.0;
+                        ui.painter().galley(
+                            Pos2::new(r.min.x + 40.0, row1_y - title_dy),
+                            title_gal,
+                            pal.on_surface,
+                        );
+                        ui.painter().galley(
+                            Pos2::new(sz_x, row1_y - sz_dy),
+                            sz_gal,
+                            pal.on_surface_muted,
+                        );
                         ui.painter().text(
-                            Pos2::new(r.min.x + 40.0, r.min.y + 26.0),
+                            Pos2::new(r.min.x + 40.0, r.min.y + 28.0),
                             egui::Align2::LEFT_TOP,
                             ellipsize(&summary, text_max_w, 11.2),
                             FontId::proportional(11.2),
@@ -1601,7 +1627,7 @@ fn render_right_queue(
                         x -= 24.0;
 
                         if idx + 1 < len {
-                            let dn_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
+                            let dn_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 10.0), Vec2::splat(20.0));
                             let dn_resp = ui.interact(dn_r, ui.make_persistent_id(("nb_wq_dn", idx, pass_tag)), Sense::click());
                             paint_glyph(
                                 ui.painter(),
@@ -1617,7 +1643,7 @@ fn render_right_queue(
                         x -= 20.0;
 
                         if idx > 0 {
-                            let up_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
+                            let up_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 10.0), Vec2::splat(20.0));
                             let up_resp = ui.interact(up_r, ui.make_persistent_id(("nb_wq_up", idx, pass_tag)), Sense::click());
                             paint_glyph(
                                 ui.painter(),
@@ -1630,15 +1656,6 @@ fn render_right_queue(
                                 *action = Some(WriteAction::MoveRecord { idx, delta: -1 });
                             }
                         }
-                        x -= 24.0;
-
-                        let sz_txt = format!("{raw_len} B");
-                        let sz_gal = ui.painter().layout_no_wrap(sz_txt, FontId::proportional(10.5), pal.on_surface_muted);
-                        ui.painter().galley(
-                            Pos2::new(x - sz_gal.size().x, r.min.y + 10.0),
-                            sz_gal,
-                            pal.on_surface_muted,
-                        );
 
                         if resp.clicked() && !del_resp.clicked() {
                             *action = Some(WriteAction::EditRecord(idx));
@@ -1934,15 +1951,41 @@ fn render_right_form(
                     ui.add_space(4.0);
                     let val = w.form_fields.entry(fd.key.to_string()).or_default();
                     if !fd.options.is_empty() {
-                        let cur_label = val.as_str();
-                        egui::ComboBox::from_id_salt(("nb_wf_combo", fd.key, pass_tag))
-                            .selected_text(cur_label)
-                            .width((ui.available_width() - 4.0).max(100.0))
-                            .show_ui(ui, |ui| {
-                                for opt in fd.options {
-                                    ui.selectable_value(val, (*opt).to_string(), *opt);
-                                }
-                            });
+                        let cur_label = val.clone();
+                        let combo_w = (ui.available_width() - 4.0).max(100.0);
+                        ui.scope(|ui| {
+                            ui.spacing_mut().interact_size.y = 30.0;
+                            ui.spacing_mut().button_padding = Vec2::new(10.0, 0.0);
+                            let vis = ui.visuals_mut();
+                            vis.widgets.inactive.weak_bg_fill = pal.surface;
+                            vis.widgets.inactive.bg_fill = pal.surface;
+                            vis.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.outline);
+                            vis.widgets.inactive.corner_radius = CornerRadius::same(8);
+                            vis.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.on_surface);
+                            vis.widgets.hovered.weak_bg_fill = pal.surface_elevated;
+                            vis.widgets.hovered.bg_fill = pal.surface_elevated;
+                            vis.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent_border);
+                            vis.widgets.hovered.corner_radius = CornerRadius::same(8);
+                            vis.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.on_surface);
+                            vis.widgets.active.weak_bg_fill = pal.surface_elevated;
+                            vis.widgets.active.bg_fill = pal.surface_elevated;
+                            vis.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
+                            vis.widgets.active.corner_radius = CornerRadius::same(8);
+                            vis.widgets.active.fg_stroke = Stroke::new(1.0, pal.on_surface);
+                            egui::ComboBox::from_id_salt(("nb_wf_combo", fd.key, pass_tag))
+                                .selected_text(
+                                    RichText::new(cur_label)
+                                        .font(FontId::proportional(12.5))
+                                        .color(pal.on_surface),
+                                )
+                                .width(combo_w)
+                                .height(220.0)
+                                .show_ui(ui, |ui| {
+                                    for opt in fd.options {
+                                        ui.selectable_value(val, (*opt).to_string(), *opt);
+                                    }
+                                });
+                        });
                     } else if fd.multiline {
                         let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
                         render_styled_multiline(
@@ -2435,7 +2478,7 @@ fn render_right_picker(
                 }
             } else {
                 let app_s_id = ui.make_persistent_id(("nb_wp_app_s", pass_tag));
-                let (query, cached_apps, apps_loading) = {
+                let (query, cached_apps, apps_loading, sync_err) = {
                     let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                     let q = &mut g.tools_write.picker_search;
                     render_search_box(ui, pal, q, &search_ph, app_s_id);
@@ -2444,6 +2487,7 @@ fn render_right_picker(
                         w.picker_search.trim().to_ascii_lowercase(),
                         w.phone_apps.clone(),
                         w.phone_apps_loading,
+                        w.phone_sync_error.clone(),
                     )
                 };
                 ui.add_space(6.0);
@@ -2472,6 +2516,10 @@ fn render_right_picker(
                 );
                 if sync_ready && !apps_loading && pbresp.clicked() {
                     *action = Some(WriteAction::FetchPhoneApps);
+                }
+                if let Some(err) = sync_err {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(11.0).color(pal.amber_pause));
                 }
                 if !sync_ready && !cached_apps.is_empty() {
                     ui.add_space(4.0);
@@ -2656,18 +2704,20 @@ fn render_right_picker(
                 phone_contacts,
                 phone_loading,
                 perm_missing,
+                sync_err,
                 google_contacts,
                 google_loading,
                 google_err,
                 google_setup_open,
                 query,
             ) = {
-                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
-                let w = &mut g.tools_write;
+                let g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let w = &g.tools_write;
                 (
                     w.phone_contacts.clone(),
                     w.phone_contacts_loading,
                     w.phone_contacts_perm_missing,
+                    w.phone_sync_error.clone(),
                     w.google_contacts.clone(),
                     w.google_contacts_loading,
                     w.google_contacts_error.clone(),
@@ -2798,6 +2848,10 @@ fn render_right_picker(
             if perm_missing {
                 ui.add_space(5.0);
                 ui.label(RichText::new(&contacts_perm_lbl).size(11.2).color(pal.amber_pause));
+            }
+            if let Some(err) = sync_err {
+                ui.add_space(5.0);
+                ui.label(RichText::new(err).size(11.0).color(pal.amber_pause));
             }
             if let Some(err) = google_err {
                 ui.add_space(5.0);
@@ -4498,6 +4552,7 @@ fn handle_write_action(
                 w.play_status = None;
                 w.file_picker_show_phone = false;
                 w.phone_contacts_perm_missing = false;
+                w.phone_sync_error = None;
                 w.google_contacts_error = None;
                 w.google_setup_open = false;
                 let rtype = w.form_type;
@@ -4525,9 +4580,11 @@ fn handle_write_action(
                 }
                 if need_apps {
                     w.phone_apps_loading = true;
+                    w.phone_apps_req_at = Some(Instant::now());
                 }
                 if need_contacts {
                     w.phone_contacts_loading = true;
+                    w.phone_contacts_req_at = Some(Instant::now());
                 }
                 w.nav_right(WriteRightView::Picker, 1.0);
                 let updates = w.async_updates.clone();
@@ -4547,11 +4604,17 @@ fn handle_write_action(
             } else if need_bt {
                 spawn_bt_scan(sink, c);
             }
-            if need_apps {
-                let _ = ipc.request_remote_apps();
+            if need_apps && !ipc.request_remote_apps() {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_apps_loading = false;
+                g.tools_write.phone_apps_req_at = None;
+                g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
             }
-            if need_contacts {
-                let _ = ipc.request_remote_contacts();
+            if need_contacts && !ipc.request_remote_contacts() {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_req_at = None;
+                g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
             }
             let _ = rtype;
         }
@@ -4748,20 +4811,34 @@ fn handle_write_action(
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.tools_write.app_link_mode = false;
                 g.tools_write.picker_search.clear();
+                g.tools_write.phone_sync_error = None;
                 g.tools_write.phone_apps_loading = true;
+                g.tools_write.phone_apps_req_at = Some(Instant::now());
                 g.ipc.clone()
             };
-            let _ = g_ipc.request_remote_apps();
+            if !g_ipc.request_remote_apps() {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_apps_loading = false;
+                g.tools_write.phone_apps_req_at = None;
+                g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
+            }
         }
         WriteAction::FetchPhoneContacts => {
             let g_ipc = {
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.tools_write.phone_contacts_loading = true;
+                g.tools_write.phone_contacts_req_at = Some(Instant::now());
                 g.tools_write.phone_contacts_perm_missing = false;
+                g.tools_write.phone_sync_error = None;
                 g.tools_write.phone_contacts.clear();
                 g.ipc.clone()
             };
-            let _ = g_ipc.request_remote_contacts();
+            if !g_ipc.request_remote_contacts() {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_req_at = None;
+                g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
+            }
         }
         WriteAction::ToggleGoogleSetup => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
@@ -4837,19 +4914,33 @@ fn handle_write_action(
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.tools_write.phone_files_scope = scope.to_string();
                 g.tools_write.phone_files_loading = true;
+                g.tools_write.phone_files_req_at = Some(Instant::now());
+                g.tools_write.phone_sync_error = None;
                 g.tools_write.file_picker_show_phone = true;
                 (g.ipc.clone(), scope.to_string())
             };
-            let _ = ipc.request_remote_files(sc);
+            if !ipc.request_remote_files(sc) {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_files_loading = false;
+                g.tools_write.phone_files_req_at = None;
+                g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
+            }
         }
         WriteAction::FetchPhoneFiles => {
             let (ipc, sc) = {
                 let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
                 g.tools_write.file_picker_show_phone = true;
                 g.tools_write.phone_files_loading = true;
+                g.tools_write.phone_files_req_at = Some(Instant::now());
+                g.tools_write.phone_sync_error = None;
                 (g.ipc.clone(), g.tools_write.phone_files_scope.clone())
             };
-            let _ = ipc.request_remote_files(sc);
+            if !ipc.request_remote_files(sc) {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.phone_files_loading = false;
+                g.tools_write.phone_files_req_at = None;
+                g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
+            }
         }
         WriteAction::ApplyRemoteFile(uri) => {
             let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
@@ -5309,7 +5400,9 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
         }
         g.tools_write.phone_apps = merged;
         g.tools_write.phone_apps_loading = false;
+        g.tools_write.phone_apps_req_at = None;
         g.tools_write.phone_apps_loaded = true;
+        g.tools_write.phone_sync_error = None;
         save_cached_apps(&g.tools_write.phone_apps);
         ctx.request_repaint();
     }
@@ -5344,31 +5437,66 @@ pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Cont
         g.tools_write.phone_files_scope = scope;
         g.tools_write.phone_files = files;
         g.tools_write.phone_files_loading = false;
+        g.tools_write.phone_files_req_at = None;
         g.tools_write.phone_files_loaded = true;
+        g.tools_write.phone_sync_error = None;
         ctx.request_repaint();
     }
 
     for (status, chunk) in g.ipc.take_remote_contacts() {
+        g.tools_write.phone_sync_error = None;
         match status.as_str() {
             "contacts_denied" => {
                 g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_req_at = None;
                 g.tools_write.phone_contacts_perm_missing = true;
             }
             "disconnected" => {
                 g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_req_at = None;
             }
             "contacts_chunk" => {
                 g.tools_write.phone_contacts.extend(chunk);
+                g.tools_write.phone_contacts_req_at = Some(Instant::now());
             }
             "contacts_done" => {
                 g.tools_write.phone_contacts.extend(chunk);
                 g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_req_at = None;
             }
             _ => {
                 g.tools_write.phone_contacts.extend(chunk);
                 g.tools_write.phone_contacts_loading = false;
+                g.tools_write.phone_contacts_req_at = None;
             }
         }
+        ctx.request_repaint();
+    }
+
+    let sync_timeout = Duration::from_secs(8);
+    let now = Instant::now();
+    if g.tools_write.phone_apps_loading
+        && g.tools_write.phone_apps_req_at.is_some_and(|t| now.saturating_duration_since(t) >= sync_timeout)
+    {
+        g.tools_write.phone_apps_loading = false;
+        g.tools_write.phone_apps_req_at = None;
+        g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
+        ctx.request_repaint();
+    }
+    if g.tools_write.phone_contacts_loading
+        && g.tools_write.phone_contacts_req_at.is_some_and(|t| now.saturating_duration_since(t) >= sync_timeout)
+    {
+        g.tools_write.phone_contacts_loading = false;
+        g.tools_write.phone_contacts_req_at = None;
+        g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
+        ctx.request_repaint();
+    }
+    if g.tools_write.phone_files_loading
+        && g.tools_write.phone_files_req_at.is_some_and(|t| now.saturating_duration_since(t) >= sync_timeout)
+    {
+        g.tools_write.phone_files_loading = false;
+        g.tools_write.phone_files_req_at = None;
+        g.tools_write.phone_sync_error = Some(g.t("tools_write_sync_timeout").to_string());
         ctx.request_repaint();
     }
 

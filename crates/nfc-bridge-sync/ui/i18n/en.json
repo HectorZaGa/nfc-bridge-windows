@@ -399,5 +399,6 @@
   "tools_write_clear_sel": "Clear",
   "tools_write_none_sel": "None",
   "tools_write_adv_show": "More advanced fields",
-  "tools_write_adv_hide": "Hide advanced"
+  "tools_write_adv_hide": "Hide advanced",
+  "tools_write_sync_timeout": "Phone did not respond. Make sure the updated NFC Bridge Tools APK and driver are installed and open."
 }

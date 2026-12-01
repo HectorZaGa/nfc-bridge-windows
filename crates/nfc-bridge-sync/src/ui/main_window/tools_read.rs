@@ -138,8 +138,8 @@ pub(crate) fn render_tools_read_tab(
     let avail_w = avail_rect.width().max(260.0);
     let col_h = avail_rect.height().max(220.0);
     let col_gap = 12.0;
-    // Misma proporción geométrica exacta que la vista Sync (`left_w : right_w = 1.27 : 0.93`)
-    let full_left_w = ((avail_w - col_gap) * (1.27 / 2.20)).floor();
+    // Misma proporción geométrica exacta que la vista Sync (`left_w : right_w = 1.16 : 1.04`)
+    let full_left_w = ((avail_w - col_gap) * (1.16 / 2.20)).floor();
     let full_right_w = (avail_w - col_gap - full_left_w).max(200.0);
 
     let shift_x = (full_left_w + col_gap) * t;

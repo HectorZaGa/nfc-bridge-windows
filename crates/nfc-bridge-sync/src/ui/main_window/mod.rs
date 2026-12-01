@@ -314,7 +314,7 @@ pub(crate) fn render_main_viewport(
                             .show(ui, |ui| {
                                 let avail_w = ui.available_width();
                                 let col_gap = 12.0;
-                                let left_w = ((avail_w - col_gap) * (1.27 / 2.20)).floor();
+                                let left_w = ((avail_w - col_gap) * (1.16 / 2.20)).floor();
                                 let right_w = avail_w - col_gap - left_w;
                                 let col_h = ui.available_height();
 
