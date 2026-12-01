@@ -171,9 +171,15 @@ pub(crate) fn render_tools_sidebar_overlay(
             // Sombra proyectada a la derecha cuando está expandido
             paint_projected_right_shadow(ui.painter(), sb_rect, body_rect, t_anim, pal.is_dark);
 
-            // Fondo opaco del sidebar + separador lateral derecho
+            // Fondo del sidebar (`pal.surface` en reposo como Opciones para distinguirse del titlebar;
+            // al expandirse sobre el contenido adopta `pal.surface_card` gradualmente) + separador derecho
+            let sb_bg = Color32::from_rgb(
+                egui::lerp(f32::from(pal.surface.r())..=f32::from(pal.surface_card.r()), t_anim).round() as u8,
+                egui::lerp(f32::from(pal.surface.g())..=f32::from(pal.surface_card.g()), t_anim).round() as u8,
+                egui::lerp(f32::from(pal.surface.b())..=f32::from(pal.surface_card.b()), t_anim).round() as u8,
+            );
             ui.painter()
-                .rect_filled(sb_rect, CornerRadius::ZERO, pal.surface_card);
+                .rect_filled(sb_rect, CornerRadius::ZERO, sb_bg);
             ui.painter().line_segment(
                 [
                     Pos2::new(sb_rect.right() - 0.5, sb_rect.top()),
@@ -279,7 +285,7 @@ pub(crate) fn render_tools_sidebar_overlay(
 
                         let icon_center = Pos2::new(btn_rect.left() + 18.0, btn_rect.center().y);
                         let cutout_bg = if fill == Color32::TRANSPARENT {
-                            pal.surface_card
+                            sb_bg
                         } else {
                             fill
                         };
@@ -302,7 +308,7 @@ pub(crate) fn render_tools_sidebar_overlay(
                                 pal.accent
                             };
                             let dot_c = Pos2::new(icon_center.x + 7.5, icon_center.y - 7.5);
-                            ui.painter().circle_filled(dot_c, 3.3, pal.surface_card);
+                            ui.painter().circle_filled(dot_c, 3.3, sb_bg);
                             ui.painter().circle_filled(dot_c, 2.3, dot_col);
                         }
 

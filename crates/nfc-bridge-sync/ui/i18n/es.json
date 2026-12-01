@@ -301,5 +301,15 @@
   "tools_read_raw_title": "Volcado de memoria / hex ({bytes} B)",
   "tools_read_open_url": "Abrir enlace",
   "tools_read_copy_uid": "Copiar UID",
-  "tools_read_scan_local_btn": "Buscar lectores PC/SC"
+  "tools_read_scan_local_btn": "Buscar lectores PC/SC",
+  "about_diag_header": "Diagnóstico y Logs",
+  "about_logs_crash_banner": "Se detectaron errores o cierres inesperados previos en el historial",
+  "about_logs_filter_all": "Todo ({count})",
+  "about_logs_filter_errors": "Errores y crashes ({count})",
+  "about_logs_copy": "Copiar informe",
+  "about_logs_copied": "Copiado",
+  "about_logs_export": "Exportar .txt",
+  "about_logs_exported": "Guardado: {name}",
+  "about_logs_clear": "Limpiar",
+  "about_logs_empty": "(sin eventos registrados aún)"
 }

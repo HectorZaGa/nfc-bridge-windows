@@ -181,10 +181,15 @@ pub fn run_desktop_ui(
         last_visuals_pal: None,
         pcsc: PcscMonitor::new(),
         pcsc_spawned: false,
+        tools_read_last_split: !initial_history.is_empty(),
+        tools_read_anim_t: if initial_history.is_empty() { 0.0 } else { 1.0 },
+        tools_read_anim_last_at: None,
         tools_read_history: initial_history,
         tools_selected_scan_id: initial_selected_scan,
         tools_read_raw_expanded: false,
         last_auto_inspected_uid: None,
+        logs_errors_only: false,
+        logs_export_msg: None,
     }));
 
     let mut native_options = eframe::NativeOptions {
@@ -357,7 +362,9 @@ fn spawn_state_sync_loop(
             let upd = upd_bg.snapshot().await;
 
             // Comparación estructural directa sin serialización JSON (cero asignaciones en reposo)
-            let changed = last_live.as_ref() != Some(&st) || last_upd.as_ref() != Some(&upd);
+            let changed = last_live.as_ref() != Some(&st)
+                || last_upd.as_ref() != Some(&upd)
+                || ipc_bg.has_pending_inspected();
             if changed {
                 last_live = Some(st.clone());
                 last_upd = Some(upd.clone());

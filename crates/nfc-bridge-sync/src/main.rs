@@ -7,12 +7,20 @@ use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 
 fn main() -> Result<()> {
+    let config = AppConfig::load_or_default();
+    nfc_bridge_sync::app_log::init(
+        "sync",
+        env!("CARGO_PKG_VERSION"),
+        env!("NFC_BRIDGE_BUILD_ID"),
+        config.is_portable,
+    );
     let subscriber = FmtSubscriber::builder()
         .with_max_level(Level::INFO)
+        .with_ansi(false)
+        .with_writer(nfc_bridge_sync::app_log::AppLogMakeWriter)
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
 
-    let config = AppConfig::load_or_default();
     run_desktop_app(
         DesktopLaunchSpec {
             product_slug: "sync",

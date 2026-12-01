@@ -68,6 +68,14 @@ impl DriverIpcClient {
         std::mem::take(&mut *guard)
     }
 
+    pub fn has_pending_inspected(&self) -> bool {
+        !self
+            .pending_inspected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     pub fn notifier(&self) -> Arc<Notify> {
         self.state_notify.clone()
     }

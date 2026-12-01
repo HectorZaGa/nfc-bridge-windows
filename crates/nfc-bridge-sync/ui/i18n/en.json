@@ -301,5 +301,15 @@
   "tools_read_raw_title": "Memory dump / raw hex ({bytes} B)",
   "tools_read_open_url": "Open link",
   "tools_read_copy_uid": "Copy UID",
-  "tools_read_scan_local_btn": "Scan PC/SC readers"
+  "tools_read_scan_local_btn": "Scan PC/SC readers",
+  "about_diag_header": "Diagnostics & Logs",
+  "about_logs_crash_banner": "Previous errors or unexpected crashes detected in history",
+  "about_logs_filter_all": "All ({count})",
+  "about_logs_filter_errors": "Errors & crashes ({count})",
+  "about_logs_copy": "Copy report",
+  "about_logs_copied": "Copied",
+  "about_logs_export": "Export .txt",
+  "about_logs_exported": "Saved: {name}",
+  "about_logs_clear": "Clear",
+  "about_logs_empty": "(no events recorded yet)"
 }

@@ -7,13 +7,24 @@ use tracing::{info, Level};
 use tracing_subscriber::FmtSubscriber;
 
 fn main() -> Result<()> {
+    let config = AppConfig::load_or_default();
+    let is_smoke = std::env::args().any(|a| a == "--smoke");
+    if !is_smoke {
+        nfc_bridge_sync::app_log::init(
+            "tools",
+            env!("CARGO_PKG_VERSION"),
+            env!("NFC_BRIDGE_BUILD_ID"),
+            config.is_portable,
+        );
+    }
     let subscriber = FmtSubscriber::builder()
         .with_max_level(Level::DEBUG)
+        .with_ansi(false)
+        .with_writer(nfc_bridge_sync::app_log::AppLogMakeWriter)
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
 
-    if std::env::args().any(|a| a == "--smoke") {
-        let config = AppConfig::load_or_default();
+    if is_smoke {
         info!(
             "NFC Bridge Tools v{} ({}) | Portable={}",
             env!("CARGO_PKG_VERSION"),
@@ -23,7 +34,6 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let config = AppConfig::load_or_default();
     run_desktop_app(
         DesktopLaunchSpec {
             product_slug: "tools",

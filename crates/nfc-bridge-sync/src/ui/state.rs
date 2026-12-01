@@ -137,6 +137,13 @@ pub(crate) struct SharedUiCore {
     pub(crate) tools_selected_scan_id: Option<String>,
     pub(crate) tools_read_raw_expanded: bool,
     pub(crate) last_auto_inspected_uid: Option<(String, Instant)>,
+    pub(crate) tools_read_anim_t: f32,
+    pub(crate) tools_read_anim_last_at: Option<Instant>,
+    pub(crate) tools_read_last_split: bool,
+
+    // Diagnóstico y Logs en Opciones -> Acerca de
+    pub(crate) logs_errors_only: bool,
+    pub(crate) logs_export_msg: Option<(String, Instant)>,
 }
 
 impl SharedUiCore {

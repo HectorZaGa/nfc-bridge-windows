@@ -290,7 +290,10 @@ pub fn build_scan_result(dump: TagRawDump, lang_is_es: bool, timestamp_unix_ms: 
     } else {
         default_user
     };
-    let page_size_bytes = dump.page_size.max(4);
+    let page_size_bytes = match chip_family {
+        ChipFamily::MifareClassic1k | ChipFamily::MifareClassic4k => 16,
+        _ => dump.page_size.max(4),
+    };
     let total_pages = if default_pages > 0 {
         default_pages
     } else {

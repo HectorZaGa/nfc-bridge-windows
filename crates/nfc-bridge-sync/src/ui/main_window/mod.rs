@@ -81,8 +81,12 @@ pub(crate) fn render_main_viewport(
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.0), Sense::hover());
             ui.painter()
                 .rect_filled(titlebar_rect, CornerRadius::ZERO, pal.surface_card);
+            // Borde inferior dentro del último píxel del titlebar para que el sidebar nunca lo cubra
             ui.painter().line_segment(
-                [titlebar_rect.left_bottom(), titlebar_rect.right_bottom()],
+                [
+                    Pos2::new(titlebar_rect.left(), titlebar_rect.bottom() - 0.5),
+                    Pos2::new(titlebar_rect.right(), titlebar_rect.bottom() - 0.5),
+                ],
                 Stroke::new(1.0, pal.outline),
             );
 

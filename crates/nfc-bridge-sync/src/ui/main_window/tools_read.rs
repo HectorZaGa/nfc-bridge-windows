@@ -94,9 +94,34 @@ pub(crate) fn render_tools_read_tab(
         .or_else(|| snap.history.first());
 
     let is_split = !snap.history.is_empty() && selected_scan.is_some();
-    let raw_t = ui
-        .ctx()
-        .animate_bool_with_time(Id::unique("tools_read_split_t"), is_split, 0.34);
+    let raw_t = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let target = if is_split { 1.0_f32 } else { 0.0_f32 };
+        let now = Instant::now();
+        if g.tools_read_last_split != is_split {
+            g.tools_read_last_split = is_split;
+            g.tools_read_anim_last_at = Some(now);
+        }
+        if (g.tools_read_anim_t - target).abs() > 0.001 {
+            let dt = g
+                .tools_read_anim_last_at
+                .map(|t0| now.duration_since(t0).as_secs_f32())
+                .unwrap_or(1.0 / 60.0)
+                .clamp(1.0 / 240.0, 1.0 / 24.0);
+            let step = dt / 0.34;
+            if g.tools_read_anim_t < target {
+                g.tools_read_anim_t = (g.tools_read_anim_t + step).min(target);
+            } else {
+                g.tools_read_anim_t = (g.tools_read_anim_t - step).max(target);
+            }
+            g.tools_read_anim_last_at = Some(now);
+            ui.ctx().request_repaint();
+        } else {
+            g.tools_read_anim_t = target;
+            g.tools_read_anim_last_at = None;
+        }
+        g.tools_read_anim_t
+    };
     let t = if raw_t < 0.5 {
         4.0 * raw_t * raw_t * raw_t
     } else {
@@ -657,6 +682,7 @@ fn render_scan_detail_panel(
         atqa_sak_lbl,
         hist_lbl,
         cap_lbl,
+        mem_lbl,
         prot_lbl,
         prot_val,
         ndef_title,
@@ -694,16 +720,22 @@ fn render_scan_detail_panel(
             "NFC"
         };
         let raw_bytes_len = scan.pages_hex.len() / 2;
+        let ndef_empty_key = if scan.is_ndef_formatted {
+            "tools_read_ndef_empty"
+        } else {
+            "tools_read_no_ndef"
+        };
         (
             g.t("tools_read_in_field").to_string(),
             g.t("tools_read_tech_label").to_string(),
             g.t("tools_read_atqa_sak_label").to_string(),
             hist_lbl,
             g.t("tools_read_capacity_label").to_string(),
+            g.t("tools_read_memory_label").to_string(),
             g.t("tools_read_protection_label").to_string(),
             prot_val,
             g.t_vars("tools_read_ndef_title", &[("count", &scan.ndef_records.len().to_string())]),
-            g.t("tools_read_ndef_empty").to_string(),
+            g.t(ndef_empty_key).to_string(),
             g.t_vars("tools_read_raw_title", &[("bytes", &raw_bytes_len.to_string())]),
             g.t("tools_read_open_url").to_string(),
             rw_badge.to_string(),
@@ -847,6 +879,9 @@ fn render_scan_detail_panel(
                             format!("{} / {} B", scan.used_ndef_bytes, cap_max)
                         };
                         kv_row(ui, pal, &cap_lbl, &cap_val, false);
+                        if !scan.memory_summary.is_empty() {
+                            kv_row(ui, pal, &mem_lbl, &scan.memory_summary, false);
+                        }
                         if cap_max > 0 {
                             let pct = (scan.used_ndef_bytes as f32 / cap_max as f32).clamp(0.0, 1.0);
                             let (bar_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 5.0), Sense::hover());

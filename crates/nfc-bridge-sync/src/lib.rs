@@ -1,3 +1,4 @@
+pub mod app_log;
 pub mod bootstrap;
 pub mod config;
 pub mod driver_manager;
