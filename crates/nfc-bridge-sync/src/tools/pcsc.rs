@@ -166,6 +166,15 @@ impl PcscMonitor {
         *g = uid.map(|s| s.trim().to_ascii_uppercase());
     }
 
+    pub fn trigger_write_pcsc(&self, ndef_bytes: Vec<u8>, verify: bool) -> Result<(usize, bool, String), String> {
+        let sup = self
+            .sync_uid_suppress
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        write_pcsc_any(&ndef_bytes, verify, sup.as_deref())
+    }
+
     pub fn readers(&self) -> Vec<String> {
         self.shared
             .lock()
@@ -561,4 +570,258 @@ fn infer_techs_from_atr(atr: &[u8]) -> (Vec<String>, String, String) {
     } else {
         (Vec::new(), String::new(), String::new())
     }
+}
+
+fn build_type2_tlv(ndef_bytes: &[u8]) -> Vec<u8> {
+    let mut tlv = Vec::with_capacity(ndef_bytes.len() + 8);
+    tlv.push(0x03);
+    if ndef_bytes.len() < 0xFF {
+        tlv.push(ndef_bytes.len() as u8);
+    } else {
+        tlv.push(0xFF);
+        tlv.extend_from_slice(&(ndef_bytes.len() as u16).to_be_bytes());
+    }
+    tlv.extend_from_slice(ndef_bytes);
+    tlv.push(0xFE);
+    while !tlv.len().is_multiple_of(4) {
+        tlv.push(0x00);
+    }
+    tlv
+}
+
+/// Escribe un mensaje NDEF sobre la primera etiqueta física presente en lectores PC/SC de Windows.
+pub fn write_pcsc_any(
+    ndef_bytes: &[u8],
+    verify: bool,
+    suppress_uid: Option<&str>,
+) -> Result<(usize, bool, String), String> {
+    let api = unsafe { WinSCardApi::load() }
+        .ok_or_else(|| "Subsistema WinSCard (PC/SC) no disponible en Windows".to_string())?;
+    let mut h_ctx: usize = 0;
+    let rc = unsafe { (api.establish_context)(SCARD_SCOPE_USER, null(), null(), &mut h_ctx) };
+    if rc != SCARD_S_SUCCESS {
+        return Err("No se pudo iniciar contexto WinSCard".to_string());
+    }
+    let readers = list_readers(&api, h_ctx);
+    let mut result: Result<(usize, bool, String), String> = Err(if readers.is_empty() {
+        "No hay lectores NFC PC/SC conectados por USB".to_string()
+    } else {
+        "Acerca una etiqueta NFC al lector PC/SC de Windows".to_string()
+    });
+
+    for reader in &readers {
+        let ReaderProbe::Present(atr) = probe_reader(&api, h_ctx, reader) else {
+            continue;
+        };
+        let r_w = to_wide_z(reader);
+        let mut h_card: usize = 0;
+        let mut proto: u32 = 0;
+        let crc = unsafe {
+            (api.connect_w)(
+                h_ctx,
+                r_w.as_ptr(),
+                SCARD_SHARE_SHARED,
+                SCARD_PROTOCOL_T0 | SCARD_PROTOCOL_T1,
+                &mut h_card,
+                &mut proto,
+            )
+        };
+        if crc != SCARD_S_SUCCESS || h_card == 0 {
+            continue;
+        }
+        let uid_bytes = strip_sw_ok(transmit(&api, h_card, proto, &[0xFF, 0xCA, 0x00, 0x00, 0x00]))
+            .unwrap_or_default();
+        let uid_hex = encode_hex_upper(&uid_bytes);
+        if suppress_uid.is_some_and(|su| !su.is_empty() && su == uid_hex && reader.contains("ACR122")) {
+            unsafe {
+                let _ = (api.disconnect)(h_card, SCARD_LEAVE_CARD);
+            }
+            continue;
+        }
+
+        let (techs, _, _) = infer_techs_from_atr(&atr);
+        let write_res = if techs.iter().any(|t| t == "MifareUltralight") {
+            write_pcsc_type2(&api, h_card, proto, ndef_bytes, verify)
+        } else {
+            write_pcsc_type4(&api, h_card, proto, ndef_bytes, verify)
+        };
+        unsafe {
+            let _ = (api.disconnect)(h_card, SCARD_LEAVE_CARD);
+        }
+        result = write_res;
+        break;
+    }
+
+    unsafe {
+        let _ = (api.release_context)(h_ctx);
+    }
+    result
+}
+
+fn write_pcsc_type2(
+    api: &WinSCardApi,
+    h_card: usize,
+    proto: u32,
+    ndef_bytes: &[u8],
+    verify: bool,
+) -> Result<(usize, bool, String), String> {
+    let p0 = strip_sw_ok(transmit(api, h_card, proto, &[0xFF, 0xB0, 0x00, 0x00, 0x10]))
+        .ok_or_else(|| "No se pudieron leer las páginas iniciales PC/SC".to_string())?;
+    if p0.len() < 16 || p0[12] != 0xE1 {
+        return Err("Etiqueta PC/SC sin formato NDEF Type 2".to_string());
+    }
+    if p0[15] != 0x00 {
+        return Err("Etiqueta protegida contra escritura".to_string());
+    }
+    let cc_capacity = (p0[14] as usize) * 8;
+    let tlv = build_type2_tlv(ndef_bytes);
+    if tlv.len() > cc_capacity {
+        return Err(format!(
+            "TLV NDEF ({} B) supera capacidad ({} B)",
+            tlv.len(),
+            cc_capacity
+        ));
+    }
+    for (idx, chunk) in tlv.chunks(4).enumerate() {
+        let page = (4 + idx) as u8;
+        let apdu = [0xFF, 0xD6, 0x00, page, 0x04, chunk[0], chunk[1], chunk[2], chunk[3]];
+        if strip_sw_ok(transmit(api, h_card, proto, &apdu)).is_none() {
+            let pn532 = [
+                0xFF, 0x00, 0x00, 0x00, 0x07, 0xD4, 0x40, 0x01, 0xA2, page, chunk[0], chunk[1],
+                chunk[2], chunk[3],
+            ];
+            if strip_sw_ok(transmit(api, h_card, proto, &pn532)).is_none() {
+                return Err(format!("Fallo escribiendo página Type 2 #{} vía PC/SC", page));
+            }
+        }
+    }
+    if verify {
+        let mut buf = Vec::with_capacity(tlv.len() + 16);
+        let mut page = 4u8;
+        while buf.len() < tlv.len() {
+            let Some(part) = strip_sw_ok(transmit(api, h_card, proto, &[0xFF, 0xB0, 0x00, page, 0x10]))
+            else {
+                return Err(format!("Fallo leyendo página #{} para verificar PC/SC", page));
+            };
+            if part.is_empty() {
+                break;
+            }
+            buf.extend_from_slice(&part);
+            page = page.saturating_add(4);
+        }
+        if buf.get(..tlv.len()) != Some(tlv.as_slice()) {
+            return Err("La verificación PC/SC byte a byte no coincide".to_string());
+        }
+    }
+    Ok((
+        ndef_bytes.len(),
+        verify,
+        if verify {
+            format!("Escrito y verificado vía PC/SC ({} B NDEF)", ndef_bytes.len())
+        } else {
+            format!("Escrito correctamente vía PC/SC ({} B NDEF)", ndef_bytes.len())
+        },
+    ))
+}
+
+fn write_pcsc_type4(
+    api: &WinSCardApi,
+    h_card: usize,
+    proto: u32,
+    ndef_bytes: &[u8],
+    verify: bool,
+) -> Result<(usize, bool, String), String> {
+    if strip_sw_ok(transmit(
+        api,
+        h_card,
+        proto,
+        &[0x00, 0xA4, 0x04, 0x00, 0x07, 0xD2, 0x76, 0x00, 0x00, 0x85, 0x01, 0x01, 0x00],
+    ))
+    .is_none()
+        || strip_sw_ok(transmit(
+            api,
+            h_card,
+            proto,
+            &[0x00, 0xA4, 0x00, 0x0C, 0x02, 0xE1, 0x03],
+        ))
+        .is_none()
+    {
+        return Err("Etiqueta PC/SC incompatible con Type 4 NDEF".to_string());
+    }
+    let cc = strip_sw_ok(transmit(api, h_card, proto, &[0x00, 0xB0, 0x00, 0x00, 0x0F]))
+        .ok_or_else(|| "No se pudo leer Capability Container Type 4".to_string())?;
+    if cc.len() >= 15 && cc[14] != 0x00 {
+        return Err("Etiqueta Type 4 protegida contra escritura".to_string());
+    }
+    let (f0, f1) = if cc.len() >= 11 { (cc[9], cc[10]) } else { (0xE1, 0x04) };
+    let max_size = usize::from(u16::from_be_bytes([
+        cc.get(11).copied().unwrap_or(0x04),
+        cc.get(12).copied().unwrap_or(0x00),
+    ]));
+    if max_size > 0 && ndef_bytes.len() + 2 > max_size {
+        return Err("Payload NDEF excede la capacidad Type 4".to_string());
+    }
+    if strip_sw_ok(transmit(api, h_card, proto, &[0x00, 0xA4, 0x00, 0x0C, 0x02, f0, f1])).is_none() {
+        return Err("No se pudo seleccionar archivo NDEF Type 4".to_string());
+    }
+    if strip_sw_ok(transmit(api, h_card, proto, &[0x00, 0xD6, 0x00, 0x00, 0x02, 0x00, 0x00])).is_none()
+    {
+        return Err("Fallo reiniciando NLEN Type 4".to_string());
+    }
+    let mut off = 0usize;
+    while off < ndef_bytes.len() {
+        let chunk = (ndef_bytes.len() - off).min(52);
+        let foff = (2 + off) as u16;
+        let mut apdu = Vec::with_capacity(5 + chunk);
+        apdu.extend_from_slice(&[0x00, 0xD6, (foff >> 8) as u8, (foff & 0xFF) as u8, chunk as u8]);
+        apdu.extend_from_slice(&ndef_bytes[off..off + chunk]);
+        if strip_sw_ok(transmit(api, h_card, proto, &apdu)).is_none() {
+            return Err("Error escribiendo bloque Type 4 vía PC/SC".to_string());
+        }
+        off += chunk;
+    }
+    let nlen = ndef_bytes.len() as u16;
+    if strip_sw_ok(transmit(
+        api,
+        h_card,
+        proto,
+        &[0x00, 0xD6, 0x00, 0x00, 0x02, (nlen >> 8) as u8, (nlen & 0xFF) as u8],
+    ))
+    .is_none()
+    {
+        return Err("Error sellando longitud NDEF Type 4".to_string());
+    }
+    if verify {
+        let mut rb = Vec::with_capacity(ndef_bytes.len());
+        let mut roff = 0usize;
+        while roff < ndef_bytes.len() {
+            let chunk = (ndef_bytes.len() - roff).min(120) as u8;
+            let foff = (2 + roff) as u16;
+            let Some(part) = strip_sw_ok(transmit(
+                api,
+                h_card,
+                proto,
+                &[0x00, 0xB0, (foff >> 8) as u8, (foff & 0xFF) as u8, chunk],
+            )) else {
+                return Err("Fallo en verificación Type 4 PC/SC".to_string());
+            };
+            if part.is_empty() {
+                break;
+            }
+            rb.extend_from_slice(&part);
+            roff += part.len();
+        }
+        if rb.get(..ndef_bytes.len()) != Some(ndef_bytes) {
+            return Err("La verificación Type 4 PC/SC no coincide".to_string());
+        }
+    }
+    Ok((
+        ndef_bytes.len(),
+        verify,
+        if verify {
+            format!("Escrito y verificado vía PC/SC ({} B Type 4)", ndef_bytes.len())
+        } else {
+            format!("Escrito vía PC/SC ({} B Type 4)", ndef_bytes.len())
+        },
+    ))
 }

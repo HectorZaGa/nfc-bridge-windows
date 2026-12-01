@@ -1,4 +1,4 @@
-use super::super::icons::{glyph, paint_glyph, semibold};
+use super::super::icons::{cap_center_offset_y, glyph, paint_glyph, semibold};
 use super::super::state::SharedUiCore;
 use super::super::theme::ThemePalette;
 use super::super::widgets::{about_row, paint_divider};
@@ -376,10 +376,16 @@ fn diag_action_btn(
     fg: Color32,
     danger: bool,
 ) -> bool {
-    let gal = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), semibold(11.0), fg);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(gal.size().x + 30.0, 26.0), Sense::click());
+    let font = semibold(11.0);
+    let gal = ui.painter().layout_no_wrap(label.to_string(), font.clone(), fg);
+    let icon_w = 13.0;
+    let gap = 6.0;
+    let pad_x = 12.0;
+    let btn_w = icon_w + gap + gal.size().x + pad_x * 2.0;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(btn_w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     let bg = if resp.hovered() {
         if danger {
             pal.red_soft
@@ -403,15 +409,18 @@ fn diag_action_btn(
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
+    let inner_w = icon_w + gap + gal.size().x;
+    let start_x = r.center().x - inner_w * 0.5;
     paint_glyph(
         ui.painter(),
-        Pos2::new(r.left() + 12.0, r.center().y),
+        Pos2::new(start_x + icon_w * 0.5, r.center().y),
         ic,
-        13.0,
+        icon_w,
         fg,
     );
+    let dy = cap_center_offset_y(ui.painter(), &font);
     ui.painter().galley(
-        Pos2::new(r.left() + 22.0, r.center().y - gal.size().y * 0.5),
+        Pos2::new(start_x + icon_w + gap, r.center().y - dy),
         gal,
         fg,
     );

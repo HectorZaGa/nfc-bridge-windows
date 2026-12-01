@@ -140,6 +140,9 @@ pub(crate) struct SharedUiCore {
     pub(crate) tools_read_anim_last_at: Option<Instant>,
     pub(crate) tools_read_last_split: bool,
 
+    // Estado Tools -> Escribir
+    pub(crate) tools_write: super::main_window::tools_write::ToolsWriteState,
+
     // Diagnóstico y Logs en Opciones -> Acerca de
     pub(crate) logs_errors_only: bool,
     pub(crate) logs_export_msg: Option<(String, Instant)>,

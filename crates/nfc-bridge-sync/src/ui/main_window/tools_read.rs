@@ -1,4 +1,4 @@
-use super::super::icons::{glyph, paint_glyph, semibold};
+use super::super::icons::{cap_center_offset_y, glyph, paint_glyph, paint_sync_icon, semibold};
 use super::super::state::SharedUiCore;
 use super::super::theme::ThemePalette;
 use super::super::widgets::{paint_inline_capsule, paint_status_badge};
@@ -382,36 +382,59 @@ fn render_waiting_hero(
 
         if can_sync_btn {
             ui.add_space(14.0);
+            let font1 = semibold(12.2);
+            let font2 = FontId::proportional(12.0);
+            let gal1 = ui.painter().layout_no_wrap(sync_btn_lbl, font1.clone(), pal.on_accent);
+            let gal2 = ui.painter().layout_no_wrap(scan_btn_lbl, font2.clone(), pal.on_surface);
+            let icon_w = 15.0;
+            let ic_gap = 7.0;
+            let pad_x = 18.0;
+            let w1 = (icon_w + ic_gap + gal1.size().x + pad_x * 2.0).max(132.0);
+            let w2 = (icon_w + ic_gap + gal2.size().x + pad_x * 2.0).max(148.0);
+            let btn_gap = 10.0;
+            let total_row_w = w1 + btn_gap + w2;
+
             ui.horizontal(|ui| {
-                let btn_w = 136.0;
-                let gap = 8.0;
-                let total = btn_w * 2.0 + gap;
-                let left_off = ((ui.available_width() - total) * 0.5).max(0.0);
+                let left_off = ((ui.available_width() - total_row_w) * 0.5).max(0.0);
                 ui.add_space(left_off);
 
-                let (r1, resp1) = ui.allocate_exact_size(Vec2::new(btn_w, 34.0), Sense::click());
-                ui.painter().rect(
-                    r1,
-                    CornerRadius::same(8),
-                    if resp1.hovered() { pal.accent.gamma_multiply(0.92) } else { pal.accent },
-                    Stroke::NONE,
-                    StrokeKind::Inside,
+                let (r1, resp1) = ui.allocate_exact_size(Vec2::new(w1, 36.0), Sense::click());
+                if resp1.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let fill1 = if resp1.hovered() {
+                    pal.accent.gamma_multiply(0.92)
+                } else {
+                    pal.accent
+                };
+                ui.painter()
+                    .rect(r1, CornerRadius::same(8), fill1, Stroke::NONE, StrokeKind::Inside);
+                let inner1 = icon_w + ic_gap + gal1.size().x;
+                let start1 = r1.center().x - inner1 * 0.5;
+                paint_sync_icon(
+                    ui.painter(),
+                    Pos2::new(start1 + icon_w * 0.5, r1.center().y),
+                    icon_w,
+                    pal.on_accent,
+                    false,
+                    fill1,
                 );
-                paint_glyph(ui.painter(), Pos2::new(r1.left() + 18.0, r1.center().y), glyph::SYNC, 15.0, pal.on_accent);
-                ui.painter().text(
-                    Pos2::new(r1.left() + 30.0, r1.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    sync_btn_lbl,
-                    semibold(12.0),
+                let dy1 = cap_center_offset_y(ui.painter(), &font1);
+                ui.painter().galley(
+                    Pos2::new(start1 + icon_w + ic_gap, r1.center().y - dy1),
+                    gal1,
                     pal.on_accent,
                 );
                 if resp1.clicked() {
                     *action = Some(Action::EnableSync);
                 }
 
-                ui.add_space(gap);
+                ui.add_space(btn_gap);
 
-                let (r2, resp2) = ui.allocate_exact_size(Vec2::new(btn_w, 34.0), Sense::click());
+                let (r2, resp2) = ui.allocate_exact_size(Vec2::new(w2, 36.0), Sense::click());
+                if resp2.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 ui.painter().rect(
                     r2,
                     CornerRadius::same(8),
@@ -419,12 +442,19 @@ fn render_waiting_hero(
                     Stroke::new(1.0, if resp2.hovered() { pal.accent_border } else { pal.outline }),
                     StrokeKind::Inside,
                 );
-                paint_glyph(ui.painter(), Pos2::new(r2.left() + 16.0, r2.center().y), glyph::REFRESH, 15.0, pal.on_surface_muted);
-                ui.painter().text(
-                    Pos2::new(r2.left() + 28.0, r2.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    scan_btn_lbl,
-                    FontId::proportional(11.5),
+                let inner2 = icon_w + ic_gap + gal2.size().x;
+                let start2 = r2.center().x - inner2 * 0.5;
+                paint_glyph(
+                    ui.painter(),
+                    Pos2::new(start2 + icon_w * 0.5, r2.center().y),
+                    glyph::REFRESH,
+                    icon_w,
+                    if resp2.hovered() { pal.on_surface } else { pal.on_surface_muted },
+                );
+                let dy2 = cap_center_offset_y(ui.painter(), &font2);
+                ui.painter().galley(
+                    Pos2::new(start2 + icon_w + ic_gap, r2.center().y - dy2),
+                    gal2,
                     pal.on_surface,
                 );
                 if resp2.clicked() {

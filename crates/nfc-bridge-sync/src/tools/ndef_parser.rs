@@ -1,6 +1,6 @@
 use super::model::{NdefRecordKind, ParsedNdefRecord};
 
-const URI_PREFIXES: &[&str] = &[
+pub const URI_PREFIXES: &[&str] = &[
     "",
     "http://www.",
     "https://www.",

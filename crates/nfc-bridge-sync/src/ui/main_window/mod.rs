@@ -4,6 +4,7 @@ mod modals;
 pub(crate) mod panels;
 mod tools_read;
 mod tools_shell;
+pub(crate) mod tools_write;
 
 use super::icons::{glyph, paint_glyph, paint_sync_icon, paint_update_down_badge, semibold};
 use super::state::{SharedUiCore, ToolsTab};
@@ -297,6 +298,10 @@ pub(crate) fn render_main_viewport(
                     if is_tools && tools_tab == ToolsTab::Read {
                         egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
                             tools_read::render_tools_read_tab(core, ui, &pal);
+                        });
+                    } else if is_tools && tools_tab == ToolsTab::Write {
+                        egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
+                            tools_write::render_tools_write_tab(core, ui, &pal);
                         });
                     } else if is_tools && tools_tab != ToolsTab::Sync {
                         egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {

@@ -50,6 +50,23 @@ pub enum IpcCommand {
     SetAutoAcceptMobileSwitch { enabled: bool },
     RespondMobileSwitch { request_id: String, accept: bool },
     InspectAttachedTag,
+    WriteAttachedTag { ndef_hex: String, verify: bool },
+    SendHceCommand { enable: bool, ndef_hex: String, summary: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagWriteResultPayload {
+    pub success: bool,
+    pub bytes_written: usize,
+    pub verified: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HceEmulationResultPayload {
+    pub success: bool,
+    pub active: bool,
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +241,17 @@ pub enum IpcEvent {
         read_error: Option<String>,
     },
     TagDetached,
+    TagWriteResult {
+        success: bool,
+        bytes_written: usize,
+        verified: bool,
+        message: String,
+    },
+    HceEmulationResult {
+        success: bool,
+        active: bool,
+        message: String,
+    },
     Error {
         message: String,
     },

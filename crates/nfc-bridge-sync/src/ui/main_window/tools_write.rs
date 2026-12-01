@@ -1,0 +1,3346 @@
+//! Pestaña `Escribir` para Windows NFC Bridge Tools:
+//! dos columnas paralelas al diseño de Sync con animaciones de desplazamiento horizontal:
+//! - Columna izquierda: menú (`Añadir un registro`, `Más opciones`) -> catálogo buscable (26 tipos en 4 grupos) o acciones/perfiles/CSV/HCE.
+//! - Panel derecho: cola `Registros a escribir` + barra de capacidad + toggle verificación + botón `Escribir`,
+//!   formulario de edición del registro activo (con botón búsqueda en esquina superior derecha),
+//!   selector searchable (redes, buscadores, pagos, vídeo, Play Store AAR, Wi-Fi Windows, BT Windows, archivo),
+//!   gestor de perfiles guardados y guardado de perfil.
+
+use super::super::icons::{cap_center_offset_y, glyph, paint_glyph, semibold};
+use super::super::state::SharedUiCore;
+use super::super::theme::ThemePalette;
+use super::super::widgets::toggle_switch;
+use crate::ipc::IpcCommand;
+use crate::tools::{
+    catalog::{
+        enumerate_windows_bluetooth_devices, enumerate_windows_wifi_profiles, has_picker,
+        meta_for_type, pick_open_file, pick_save_file, BluetoothDeviceInfo, CatalogPreset,
+        WifiProfileInfo, CURRENCY_CODES, EDITABLE_RECORD_CATALOG, PAYMENT_PRESETS, SEARCH_PRESETS,
+        SOCIAL_PRESETS, VIDEO_PRESETS,
+    },
+    ndef_encoder::{
+        calculate_message_byte_size, encode_message_bytes, next_unique_id, parse_csv_to_batches,
+        parsed_record_to_spec, resolve_play_store_package_id, spec_to_raw_record, summarize_spec,
+        NdefRecordCategory, NdefRecordSpec, NdefRecordType, TagProfile,
+    },
+    ndef_parser::encode_hex_upper,
+    profiles::{
+        delete_profile, export_profiles_json, import_profiles_json, load_write_profiles,
+        save_or_update_profile,
+    },
+};
+use egui::{
+    Align, Color32, CornerRadius, FontId, Id, Layout, Pos2, Rect, RichText, ScrollArea, Sense,
+    Stroke, StrokeKind, Vec2,
+};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteLeftView {
+    Root,
+    AddRecord,
+    MoreOptions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteRightView {
+    Queue,
+    RecordForm,
+    Picker,
+    Profiles,
+    SaveProfile,
+}
+
+pub enum AsyncWriteUpdate {
+    PlayResolved(Option<String>),
+    WifiLoaded(Vec<WifiProfileInfo>),
+    BtLoaded(Vec<BluetoothDeviceInfo>),
+    PcscWriteDone(Result<(usize, bool, String), String>),
+}
+
+pub(crate) struct ToolsWriteState {
+    pub records: Vec<NdefRecordSpec>,
+    pub verify_after_write: bool,
+    pub profiles: Vec<TagProfile>,
+
+    pub left_view: WriteLeftView,
+    pub left_prev: Option<WriteLeftView>,
+    pub left_anim_t: f32,
+    pub left_anim_dir: f32,
+    pub left_anim_last_at: Option<Instant>,
+
+    pub right_view: WriteRightView,
+    pub right_prev: Option<WriteRightView>,
+    pub right_anim_t: f32,
+    pub right_anim_dir: f32,
+    pub right_anim_last_at: Option<Instant>,
+
+    pub add_search: String,
+
+    pub form_editing_id: Option<String>,
+    pub form_type: NdefRecordType,
+    pub form_fields: BTreeMap<String, String>,
+    pub form_raw_hex: String,
+
+    pub picker_search: String,
+    pub play_input: String,
+    pub play_busy: bool,
+    pub play_status: Option<String>,
+
+    pub wifi_profiles: Vec<WifiProfileInfo>,
+    pub wifi_loaded_once: bool,
+    pub wifi_loading: bool,
+
+    pub bt_devices: Vec<BluetoothDeviceInfo>,
+    pub bt_loaded_once: bool,
+    pub bt_loading: bool,
+
+    pub profile_search: String,
+    pub save_prof_name: String,
+    pub save_prof_notes: String,
+
+    pub csv_queue: Vec<Vec<NdefRecordSpec>>,
+    pub csv_cursor: usize,
+
+    pub hce_active: bool,
+    pub hce_summary: String,
+
+    pub waiting_for_tag: bool,
+    pub write_busy: bool,
+    pub last_sync_auto_uid: Option<String>,
+    pub last_pcsc_probe_at: Option<Instant>,
+    pub last_result: Option<(bool, String)>,
+
+    pub async_updates: Arc<Mutex<Vec<AsyncWriteUpdate>>>,
+}
+
+impl Default for ToolsWriteState {
+    fn default() -> Self {
+        Self::new(false)
+    }
+}
+
+impl ToolsWriteState {
+    pub fn new(load_disk: bool) -> Self {
+        let profiles = if load_disk {
+            load_write_profiles()
+        } else {
+            Vec::new()
+        };
+        Self {
+            records: Vec::new(),
+            verify_after_write: true,
+            profiles,
+            left_view: WriteLeftView::Root,
+            left_prev: None,
+            left_anim_t: 1.0,
+            left_anim_dir: 1.0,
+            left_anim_last_at: None,
+            right_view: WriteRightView::Queue,
+            right_prev: None,
+            right_anim_t: 1.0,
+            right_anim_dir: 1.0,
+            right_anim_last_at: None,
+            add_search: String::new(),
+            form_editing_id: None,
+            form_type: NdefRecordType::Text,
+            form_fields: BTreeMap::new(),
+            form_raw_hex: String::new(),
+            picker_search: String::new(),
+            play_input: String::new(),
+            play_busy: false,
+            play_status: None,
+            wifi_profiles: Vec::new(),
+            wifi_loaded_once: false,
+            wifi_loading: false,
+            bt_devices: Vec::new(),
+            bt_loaded_once: false,
+            bt_loading: false,
+            profile_search: String::new(),
+            save_prof_name: String::new(),
+            save_prof_notes: String::new(),
+            csv_queue: Vec::new(),
+            csv_cursor: 0,
+            hce_active: false,
+            hce_summary: String::new(),
+            waiting_for_tag: false,
+            write_busy: false,
+            last_sync_auto_uid: None,
+            last_pcsc_probe_at: None,
+            last_result: None,
+            async_updates: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn nav_left(&mut self, next: WriteLeftView, dir: f32) {
+        if self.left_view == next {
+            return;
+        }
+        self.left_prev = Some(self.left_view);
+        self.left_view = next;
+        self.left_anim_dir = dir;
+        self.left_anim_t = 0.0;
+        self.left_anim_last_at = Some(Instant::now());
+    }
+
+    pub fn nav_right(&mut self, next: WriteRightView, dir: f32) {
+        if self.right_view == next {
+            return;
+        }
+        self.right_prev = Some(self.right_view);
+        self.right_view = next;
+        self.right_anim_dir = dir;
+        self.right_anim_t = 0.0;
+        self.right_anim_last_at = Some(Instant::now());
+    }
+
+    pub fn open_new_record_form(&mut self, rtype: NdefRecordType) {
+        let meta = meta_for_type(rtype);
+        let mut fields = BTreeMap::new();
+        for fd in meta.fields {
+            if !fd.default_value.is_empty() {
+                fields.insert(fd.key.to_string(), fd.default_value.to_string());
+            }
+        }
+        self.form_editing_id = None;
+        self.form_type = rtype;
+        self.form_fields = fields;
+        self.form_raw_hex.clear();
+        self.picker_search.clear();
+        self.play_input.clear();
+        self.play_status = None;
+        self.nav_right(WriteRightView::RecordForm, 1.0);
+    }
+
+    pub fn open_existing_record_form(&mut self, spec: &NdefRecordSpec) {
+        self.form_editing_id = Some(spec.id.clone());
+        self.form_type = spec.record_type;
+        self.form_fields = spec.fields.clone();
+        self.form_raw_hex = spec.raw_payload_hex.clone();
+        self.picker_search.clear();
+        self.play_input.clear();
+        self.play_status = None;
+        self.nav_right(WriteRightView::RecordForm, 1.0);
+    }
+
+    pub fn take_async_updates(&self) -> Vec<AsyncWriteUpdate> {
+        let mut g = self
+            .async_updates
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    }
+}
+
+fn step_anim(t: &mut f32, last_at: &mut Option<Instant>, ctx: &egui::Context) -> f32 {
+    if *t < 1.0 {
+        let now = Instant::now();
+        let dt = last_at
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(0.016)
+            .clamp(0.001, 0.05);
+        *last_at = Some(now);
+        *t = (*t + dt / 0.21).min(1.0);
+        if *t < 1.0 {
+            ctx.request_repaint();
+        } else {
+            *last_at = None;
+        }
+    } else {
+        *last_at = None;
+    }
+    let inv = 1.0 - *t;
+    1.0 - inv * inv * inv
+}
+
+#[derive(Clone)]
+struct WriteSnapshot {
+    lang_is_es: bool,
+    tools_sync_enabled: bool,
+    driver_online: bool,
+    connected: bool,
+    paused: bool,
+    read_only_mode: bool,
+    device_name: Option<String>,
+    live_tag_present: bool,
+    live_tag_uid: Option<String>,
+    pcsc_readers: Vec<String>,
+    last_scan_capacity: Option<usize>,
+    last_scan_has_records: bool,
+}
+
+#[derive(Clone)]
+enum WriteAction {
+    OpenAddRecord,
+    OpenMoreOptions,
+    BackLeftToRoot,
+    StartNewRecord(NdefRecordType),
+    EditRecord(usize),
+    MoveRecord { idx: usize, delta: isize },
+    DeleteRecord(usize),
+    ClearRecords,
+    SaveRecordForm,
+    CancelRecordForm,
+    OpenPicker,
+    BackToRecordForm,
+    ApplyPreset { field: &'static str, value: String, extra: Option<(&'static str, String)> },
+    ApplyWifi(WifiProfileInfo),
+    ApplyBt(BluetoothDeviceInfo),
+    RefreshWifi,
+    RefreshBt,
+    LookupPlayStore(String),
+    PickFileForRecord,
+    ToggleVerify,
+    TriggerWriteNow,
+    CancelWait,
+    DismissResult,
+    EnableSync,
+    ImportFromLastTag,
+    OpenSaveProfile,
+    CommitSaveProfile,
+    OpenProfilesList,
+    LoadProfile(usize),
+    DeleteProfile(String),
+    BackRightToQueue,
+    ExportProfilesJson,
+    ImportProfilesJson,
+    ImportCsvBatches,
+    CsvPrev,
+    CsvNext,
+    CsvLoadCurrent,
+    CsvClear,
+    ToggleHce,
+    ClearFormFields,
+}
+
+pub(crate) fn render_tools_write_tab(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+) {
+    let snap = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let lang = g.current_lang().to_string();
+        let lang_is_es = g.i18n.resolve_lang_code(&lang) == "es";
+        let last_scan_capacity = if g.live.tag_present {
+            g.tools_read_history
+                .first()
+                .map(|s| s.max_ndef_bytes)
+                .filter(|&m| m > 0)
+        } else {
+            None
+        };
+        let last_scan_has_records = g
+            .tools_read_history
+            .first()
+            .is_some_and(|s| !s.ndef_records.is_empty());
+
+        WriteSnapshot {
+            lang_is_es,
+            tools_sync_enabled: g.live.ui_settings.tools_sync_enabled,
+            driver_online: g.live.driver_online,
+            connected: g.live.connected,
+            paused: g.live.paused,
+            read_only_mode: g.live.snapshot.read_only_mode,
+            device_name: g.live.device_name.clone(),
+            live_tag_present: g.live.tag_present,
+            live_tag_uid: g.live.tag_uid.clone(),
+            pcsc_readers: g.pcsc.readers(),
+            last_scan_capacity,
+            last_scan_has_records,
+        }
+    };
+
+    let ctx = ui.ctx().clone();
+    let (left_ease, left_dir, left_cur, left_prev, right_ease, right_dir, right_cur, right_prev) = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &mut g.tools_write;
+        let le = step_anim(&mut w.left_anim_t, &mut w.left_anim_last_at, &ctx);
+        if w.left_anim_t >= 1.0 {
+            w.left_prev = None;
+        }
+        let re = step_anim(&mut w.right_anim_t, &mut w.right_anim_last_at, &ctx);
+        if w.right_anim_t >= 1.0 {
+            w.right_prev = None;
+        }
+        (
+            le,
+            w.left_anim_dir,
+            w.left_view,
+            w.left_prev,
+            re,
+            w.right_anim_dir,
+            w.right_view,
+            w.right_prev,
+        )
+    };
+
+    let avail = ui.available_rect_before_wrap();
+    let col_gap = 12.0;
+    let avail_w = avail.width().max(600.0);
+    let left_w = ((avail_w - col_gap) * (1.27 / 2.20)).floor().clamp(310.0, 480.0);
+    let right_w = (avail_w - left_w - col_gap).max(240.0);
+
+    let left_rect = Rect::from_min_size(avail.min, Vec2::new(left_w, avail.height()));
+    let right_rect = Rect::from_min_size(
+        Pos2::new(avail.min.x + left_w + col_gap, avail.min.y),
+        Vec2::new(right_w, avail.height()),
+    );
+    ui.allocate_rect(avail, Sense::hover());
+
+    let mut action: Option<WriteAction> = None;
+
+    // ── Columna Izquierda (slide horizontal) ───────────────────────────────
+    if let Some(prev_v) = left_prev.filter(|_| left_ease < 0.999) {
+        let exit_dx = -left_dir * left_w * left_ease;
+        let exit_rect = left_rect.translate(Vec2::new(exit_dx, 0.0));
+        let mut ignored = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(exit_rect), |ui| {
+            ui.set_clip_rect(left_rect);
+            ui.disable();
+            render_left_view(core, ui, pal, &snap, prev_v, "prev", &mut ignored);
+        });
+    }
+    let enter_l_dx = if left_prev.is_some() && left_ease < 0.999 {
+        left_dir * left_w * (1.0 - left_ease)
+    } else {
+        0.0
+    };
+    let enter_l_rect = left_rect.translate(Vec2::new(enter_l_dx, 0.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(enter_l_rect), |ui| {
+        ui.set_clip_rect(left_rect);
+        render_left_view(core, ui, pal, &snap, left_cur, "cur", &mut action);
+    });
+
+    // ── Panel Derecho (`surface_card` + slide horizontal interno) ─────────
+    ui.painter().rect(
+        right_rect,
+        CornerRadius::same(12),
+        pal.surface_card,
+        Stroke::new(1.0, pal.outline),
+        StrokeKind::Inside,
+    );
+    let right_inner = right_rect.shrink(14.0);
+
+    if let Some(prev_r) = right_prev.filter(|_| right_ease < 0.999) {
+        let exit_dx = -right_dir * right_inner.width() * right_ease;
+        let exit_r = right_inner.translate(Vec2::new(exit_dx, 0.0));
+        let mut ignored = None;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(exit_r), |ui| {
+            ui.set_clip_rect(right_inner);
+            ui.disable();
+            render_right_view(core, ui, pal, &snap, prev_r, "prev", &mut ignored);
+        });
+    }
+    let enter_r_dx = if right_prev.is_some() && right_ease < 0.999 {
+        right_dir * right_inner.width() * (1.0 - right_ease)
+    } else {
+        0.0
+    };
+    let enter_r_rect = right_inner.translate(Vec2::new(enter_r_dx, 0.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(enter_r_rect), |ui| {
+        ui.set_clip_rect(right_inner);
+        render_right_view(core, ui, pal, &snap, right_cur, "cur", &mut action);
+    });
+
+    if let Some(act) = action {
+        handle_write_action(core, &snap, act, &ctx);
+    }
+}
+
+fn render_left_view(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    view: WriteLeftView,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    match view {
+        WriteLeftView::Root => render_left_root(core, ui, pal, snap, pass_tag, action),
+        WriteLeftView::AddRecord => render_left_add_record(core, ui, pal, snap, pass_tag, action),
+        WriteLeftView::MoreOptions => {
+            render_left_more_options(core, ui, pal, snap, pass_tag, action)
+        }
+    }
+}
+
+fn render_left_root(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (
+        add_title,
+        add_sub,
+        more_title,
+        more_sub,
+        wait_msg,
+        cancel_lbl,
+        no_reader_lbl,
+        ro_warn_lbl,
+        enable_sync_lbl,
+        hce_stop_lbl,
+        csv_info,
+        hce_info,
+        waiting,
+        write_busy,
+        last_res,
+    ) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &g.tools_write;
+        let csv = if !w.csv_queue.is_empty() {
+            let cur = (w.csv_cursor + 1).min(w.csv_queue.len()).to_string();
+            let tot = w.csv_queue.len().to_string();
+            Some((
+                g.t_vars("tools_write_csv_banner", &[("current", &cur), ("total", &tot)]),
+                g.t("tools_write_csv_load").to_string(),
+                w.csv_cursor,
+                w.csv_queue.len(),
+            ))
+        } else {
+            None
+        };
+        let hce = if w.hce_active {
+            Some(g.t_vars("tools_write_hce_active", &[("summary", &w.hce_summary)]))
+        } else {
+            None
+        };
+        (
+            g.t("tools_write_add_title").to_string(),
+            g.t("tools_write_add_sub").to_string(),
+            g.t("tools_write_more_title").to_string(),
+            g.t("tools_write_more_sub").to_string(),
+            g.t("tools_write_wait_banner").to_string(),
+            g.t("tools_write_cancel").to_string(),
+            g.t("tools_write_no_reader").to_string(),
+            g.t("tools_write_readonly_warn").to_string(),
+            g.t("tools_sync_enable_cta").to_string(),
+            g.t("tools_write_hce_stop").to_string(),
+            csv,
+            hce,
+            w.waiting_for_tag,
+            w.write_busy,
+            w.last_result.clone(),
+        )
+    };
+
+    if render_menu_hero_card(
+        ui,
+        pal,
+        &add_title,
+        &add_sub,
+        glyph::ADD,
+        true,
+    ) {
+        *action = Some(WriteAction::OpenAddRecord);
+    }
+
+    ui.add_space(10.0);
+
+    if render_menu_hero_card(
+        ui,
+        pal,
+        &more_title,
+        &more_sub,
+        glyph::BUILD,
+        false,
+    ) {
+        *action = Some(WriteAction::OpenMoreOptions);
+    }
+
+    ui.add_space(12.0);
+
+    // Barra compacta del lector destino activo (Sync / PC/SC / sin lector)
+    let sync_ready = snap.tools_sync_enabled && snap.driver_online && snap.connected && !snap.paused;
+    let (status_txt, status_col) = if sync_ready && snap.live_tag_present {
+        let dev = snap.device_name.as_deref().unwrap_or("Android");
+        let uid = snap.live_tag_uid.as_deref().unwrap_or("-");
+        (format!("Sync: {dev} • {uid}"), pal.led_green)
+    } else if sync_ready {
+        let dev = snap.device_name.as_deref().unwrap_or("Android");
+        (format!("Sync: {dev}"), pal.accent)
+    } else if let Some(first_reader) = snap.pcsc_readers.first() {
+        (format!("PC/SC: {first_reader}"), pal.accent)
+    } else {
+        (no_reader_lbl, pal.on_surface_muted)
+    };
+
+    let bar_w = ui.available_width();
+    let (bar_r, _) = ui.allocate_exact_size(Vec2::new(bar_w, 34.0), Sense::hover());
+    ui.painter().rect(
+        bar_r,
+        CornerRadius::same(8),
+        pal.surface_card,
+        Stroke::new(1.0, pal.outline),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .circle_filled(Pos2::new(bar_r.min.x + 14.0, bar_r.center().y), 4.0, status_col);
+
+    let show_enable_sync = !snap.tools_sync_enabled && snap.pcsc_readers.is_empty();
+    let right_reserve = if show_enable_sync { 114.0 } else { 12.0 };
+    let max_text_w = (bar_r.width() - 28.0 - right_reserve).max(60.0);
+    let mut text_gal = ui.painter().layout_no_wrap(
+        status_txt.clone(),
+        FontId::proportional(11.8),
+        pal.on_surface_muted,
+    );
+    if text_gal.size().x > max_text_w {
+        let approx = ((max_text_w / text_gal.size().x) * status_txt.chars().count() as f32)
+            .floor()
+            .max(8.0) as usize;
+        let clipped: String = status_txt
+            .chars()
+            .take(approx.saturating_sub(1))
+            .chain(std::iter::once('…'))
+            .collect();
+        text_gal = ui.painter().layout_no_wrap(
+            clipped,
+            FontId::proportional(11.8),
+            pal.on_surface_muted,
+        );
+    }
+    let dy = cap_center_offset_y(ui.painter(), &FontId::proportional(11.8));
+    ui.painter().galley(
+        Pos2::new(bar_r.min.x + 25.0, bar_r.center().y - dy),
+        text_gal,
+        pal.on_surface_muted,
+    );
+
+    if show_enable_sync {
+        let b_font = semibold(11.0);
+        let b_gal = ui
+            .painter()
+            .layout_no_wrap(enable_sync_lbl.clone(), b_font.clone(), pal.accent_on_soft);
+        let bw = b_gal.size().x + 16.0;
+        let br = Rect::from_min_size(
+            Pos2::new(bar_r.max.x - bw - 6.0, bar_r.center().y - 11.0),
+            Vec2::new(bw, 22.0),
+        );
+        let bresp = ui.interact(
+            br,
+            ui.make_persistent_id(("nb_write_sync_pill", pass_tag)),
+            Sense::click(),
+        );
+        ui.painter().rect(
+            br,
+            CornerRadius::same(6),
+            pal.accent_soft,
+            Stroke::new(1.0, pal.accent_border),
+            StrokeKind::Inside,
+        );
+        let bdy = cap_center_offset_y(ui.painter(), &b_font);
+        ui.painter().galley(
+            Pos2::new(br.center().x - b_gal.size().x * 0.5, br.center().y - bdy),
+            b_gal,
+            pal.accent_on_soft,
+        );
+        if bresp.clicked() {
+            *action = Some(WriteAction::EnableSync);
+        }
+    }
+
+    if snap.read_only_mode && sync_ready {
+        ui.add_space(8.0);
+        paint_notice_card(
+            ui,
+            pal.amber_soft,
+            pal.amber_pause,
+            pal.on_amber_soft,
+            glyph::WARNING,
+            &ro_warn_lbl,
+            None,
+        );
+    }
+
+    if let Some((title, load_lbl, cursor, total)) = csv_info {
+        ui.add_space(8.0);
+        let r_w = ui.available_width();
+        let (cr, _) = ui.allocate_exact_size(Vec2::new(r_w, 56.0), Sense::hover());
+        ui.painter().rect(
+            cr,
+            CornerRadius::same(9),
+            pal.surface_card,
+            Stroke::new(1.0, pal.accent_border),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            Pos2::new(cr.min.x + 12.0, cr.min.y + 10.0),
+            egui::Align2::LEFT_TOP,
+            title,
+            semibold(12.0),
+            pal.on_surface,
+        );
+        let mut bx = cr.min.x + 12.0;
+        let by = cr.max.y - 28.0;
+        if paint_small_btn(
+            ui,
+            pal,
+            Pos2::new(bx, by),
+            ui.make_persistent_id(("nb_csv_load", pass_tag)),
+            &load_lbl,
+            true,
+        )
+        .is_some()
+        {
+            *action = Some(WriteAction::CsvLoadCurrent);
+        }
+        bx += 92.0;
+        if cursor > 0 {
+            let r_prev = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(24.0, 22.0));
+            let resp = ui.interact(
+                r_prev,
+                ui.make_persistent_id(("nb_csv_prev", pass_tag)),
+                Sense::click(),
+            );
+            ui.painter().rect(
+                r_prev,
+                CornerRadius::same(6),
+                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                Stroke::new(1.0, pal.outline),
+                StrokeKind::Inside,
+            );
+            paint_glyph(ui.painter(), r_prev.center(), glyph::ARROW_BACK, 13.0, pal.on_surface);
+            if resp.clicked() {
+                *action = Some(WriteAction::CsvPrev);
+            }
+            bx += 28.0;
+        }
+        if cursor + 1 < total {
+            let r_next = Rect::from_min_size(Pos2::new(bx, by), Vec2::new(24.0, 22.0));
+            let resp = ui.interact(
+                r_next,
+                ui.make_persistent_id(("nb_csv_next", pass_tag)),
+                Sense::click(),
+            );
+            ui.painter().rect(
+                r_next,
+                CornerRadius::same(6),
+                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                Stroke::new(1.0, pal.outline),
+                StrokeKind::Inside,
+            );
+            paint_glyph(ui.painter(), r_next.center(), glyph::CHEVRON_RIGHT, 14.0, pal.on_surface);
+            if resp.clicked() {
+                *action = Some(WriteAction::CsvNext);
+            }
+        }
+        let close_r = Rect::from_min_size(Pos2::new(cr.max.x - 28.0, by), Vec2::new(22.0, 22.0));
+        let c_resp = ui.interact(close_r, ui.make_persistent_id(("nb_csv_close", pass_tag)), Sense::click());
+        paint_glyph(
+            ui.painter(),
+            close_r.center(),
+            glyph::CLOSE,
+            13.0,
+            if c_resp.hovered() { pal.red_disconnect } else { pal.on_surface_muted },
+        );
+        if c_resp.clicked() {
+            *action = Some(WriteAction::CsvClear);
+        }
+    }
+
+    if let Some(hce_txt) = hce_info {
+        ui.add_space(8.0);
+        let hce_btn_id = ui.make_persistent_id(("nb_hce_stop_btn", pass_tag));
+        if paint_notice_card(
+            ui,
+            pal.accent_soft,
+            pal.accent_border,
+            pal.accent_on_soft,
+            glyph::CONTACTLESS,
+            &hce_txt,
+            Some((&hce_stop_lbl, hce_btn_id)),
+        ) {
+            *action = Some(WriteAction::ToggleHce);
+        }
+    }
+
+    if waiting || write_busy {
+        ui.add_space(8.0);
+        let msg = if write_busy {
+            if snap.lang_is_es {
+                "Escribiendo etiqueta NFC..."
+            } else {
+                "Writing NFC tag..."
+            }
+        } else {
+            wait_msg.as_str()
+        };
+        let cancel_id = ui.make_persistent_id(("nb_wait_cancel_btn", pass_tag));
+        if paint_notice_card(
+            ui,
+            pal.accent_card_bg,
+            pal.accent_border,
+            pal.accent_on_soft,
+            glyph::NFC,
+            msg,
+            if waiting && !write_busy {
+                Some((&cancel_lbl, cancel_id))
+            } else {
+                None
+            },
+        ) {
+            *action = Some(WriteAction::CancelWait);
+        }
+    } else if let Some((ok, ref msg)) = last_res {
+        ui.add_space(8.0);
+        let (bg, brd, fg, ic) = if ok {
+            (
+                Color32::from_rgba_unmultiplied(pal.led_green.r(), pal.led_green.g(), pal.led_green.b(), 26),
+                Color32::from_rgba_unmultiplied(pal.led_green.r(), pal.led_green.g(), pal.led_green.b(), 110),
+                pal.led_green,
+                glyph::TASK_ALT,
+            )
+        } else {
+            (pal.red_soft, pal.red_border, pal.red_disconnect, glyph::ERROR)
+        };
+        let ok_id = ui.make_persistent_id(("nb_res_dismiss", pass_tag));
+        if paint_notice_card(
+            ui,
+            bg,
+            brd,
+            fg,
+            ic,
+            msg,
+            Some(("OK", ok_id)),
+        ) {
+            *action = Some(WriteAction::DismissResult);
+        }
+    }
+}
+
+fn render_menu_hero_card(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    title: &str,
+    subtitle: &str,
+    icon_ch: char,
+    primary_tint: bool,
+) -> bool {
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 66.0), Sense::click());
+    let bg = if resp.hovered() {
+        pal.surface_elevated
+    } else {
+        pal.surface_card
+    };
+    let border = if resp.hovered() {
+        pal.accent_border
+    } else {
+        pal.outline
+    };
+    ui.painter().rect(
+        r,
+        CornerRadius::same(12),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+
+    let c = Pos2::new(r.min.x + 32.0, r.center().y);
+    let badge_bg = if primary_tint {
+        pal.accent
+    } else {
+        pal.surface_elevated
+    };
+    let badge_fg = if primary_tint {
+        pal.on_accent
+    } else {
+        pal.on_surface_elevated
+    };
+    ui.painter().circle_filled(c, 19.0, badge_bg);
+    if !primary_tint {
+        ui.painter()
+            .circle_stroke(c, 19.0, Stroke::new(1.0, pal.outline));
+    }
+    paint_glyph(ui.painter(), c, icon_ch, 18.0, badge_fg);
+
+    let tx = r.min.x + 62.0;
+    let t_font = semibold(14.0);
+    let s_font = FontId::proportional(11.8);
+    let t_gal = ui.painter().layout_no_wrap(title.to_string(), t_font, pal.on_surface);
+    let s_gal = ui.painter().layout_no_wrap(subtitle.to_string(), s_font, pal.on_surface_muted);
+    let total_h = t_gal.size().y + 2.0 + s_gal.size().y;
+    let top_y = r.center().y - total_h * 0.5;
+    ui.painter().galley(Pos2::new(tx, top_y), t_gal, pal.on_surface);
+    ui.painter()
+        .galley(Pos2::new(tx, top_y + 20.0), s_gal, pal.on_surface_muted);
+
+    paint_glyph(
+        ui.painter(),
+        Pos2::new(r.max.x - 18.0, r.center().y),
+        glyph::CHEVRON_RIGHT,
+        18.0,
+        if resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
+    );
+
+    resp.clicked()
+}
+
+fn render_left_add_record(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, search_ph, cat_labels) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.t("tools_write_add_title").to_string(),
+            g.t("tools_write_search_records").to_string(),
+            [
+                g.t("tools_write_cat_basics").to_string(),
+                g.t("tools_write_cat_comm").to_string(),
+                g.t("tools_write_cat_geo").to_string(),
+                g.t("tools_write_cat_tech").to_string(),
+            ],
+        )
+    };
+
+    let add_back_id = ui.make_persistent_id(("nb_w_add_back", pass_tag));
+    if render_nav_header(ui, pal, &title, add_back_id, None) {
+        *action = Some(WriteAction::BackLeftToRoot);
+    }
+
+    ui.add_space(8.0);
+    let add_search_id = ui.make_persistent_id(("nb_w_add_search", pass_tag));
+    let mut query = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let q = &mut g.tools_write.add_search;
+        render_search_box(ui, pal, q, &search_ph, add_search_id);
+        q.clone()
+    };
+    query = query.trim().to_ascii_lowercase();
+
+    ui.add_space(8.0);
+    let cats = [
+        (NdefRecordCategory::BasicsWeb, &cat_labels[0]),
+        (NdefRecordCategory::Communication, &cat_labels[1]),
+        (NdefRecordCategory::Geolocation, &cat_labels[2]),
+        (NdefRecordCategory::ConnectivityTech, &cat_labels[3]),
+    ];
+
+    ScrollArea::vertical()
+        .id_salt(("nb_w_add_scroll", pass_tag))
+        .max_height(ui.available_height().max(80.0))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut any_match = false;
+            for (cat, label) in cats {
+                let items: Vec<_> = EDITABLE_RECORD_CATALOG
+                    .iter()
+                    .filter(|m| m.category == cat)
+                    .filter(|m| {
+                        query.is_empty()
+                            || m.title(snap.lang_is_es).to_ascii_lowercase().contains(&query)
+                            || m.desc(snap.lang_is_es).to_ascii_lowercase().contains(&query)
+                    })
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                any_match = true;
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(label)
+                        .font(semibold(11.5))
+                        .color(pal.accent_on_soft),
+                );
+                ui.add_space(4.0);
+                for meta in items {
+                    let row_w = ui.available_width();
+                    let (r, resp) =
+                        ui.allocate_exact_size(Vec2::new(row_w, 48.0), Sense::click());
+                    ui.painter().rect(
+                        r,
+                        CornerRadius::same(9),
+                        if resp.hovered() {
+                            pal.surface_elevated
+                        } else {
+                            pal.surface_card
+                        },
+                        Stroke::new(
+                            1.0,
+                            if resp.hovered() {
+                                pal.accent_border
+                            } else {
+                                pal.outline
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    let ic_center = Pos2::new(r.min.x + 22.0, r.center().y);
+                    ui.painter().circle_filled(ic_center, 14.0, pal.accent_soft);
+                    paint_glyph(
+                        ui.painter(),
+                        ic_center,
+                        meta.symbol,
+                        15.0,
+                        pal.accent_on_soft,
+                    );
+                    let max_tw = (r.width() - 78.0).max(60.0);
+                    ui.painter().text(
+                        Pos2::new(r.min.x + 44.0, r.min.y + 8.0),
+                        egui::Align2::LEFT_TOP,
+                        meta.title(snap.lang_is_es),
+                        semibold(12.5),
+                        pal.on_surface,
+                    );
+                    let desc_s = ellipsize(meta.desc(snap.lang_is_es), max_tw, 10.8);
+                    ui.painter().text(
+                        Pos2::new(r.min.x + 44.0, r.min.y + 25.0),
+                        egui::Align2::LEFT_TOP,
+                        desc_s,
+                        FontId::proportional(10.8),
+                        pal.on_surface_muted,
+                    );
+                    paint_glyph(
+                        ui.painter(),
+                        Pos2::new(r.max.x - 16.0, r.center().y),
+                        glyph::CHEVRON_RIGHT,
+                        15.0,
+                        if resp.hovered() {
+                            pal.on_surface
+                        } else {
+                            pal.on_surface_muted
+                        },
+                    );
+                    if resp.clicked() {
+                        *action = Some(WriteAction::StartNewRecord(meta.record_type));
+                    }
+                    ui.add_space(5.0);
+                }
+            }
+            if !any_match {
+                let no_res = {
+                    let g = core.lock().unwrap_or_else(|e| e.into_inner());
+                    g.t("tools_write_no_results").to_string()
+                };
+                ui.add_space(16.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(no_res).size(12.0).color(pal.on_surface_muted));
+                });
+            }
+        });
+}
+
+fn render_left_more_options(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (
+        title,
+        sec_quick,
+        sec_prof,
+        sec_batch,
+        lbl_clear,
+        lbl_import_last,
+        lbl_save_prof,
+        lbl_saved_prof,
+        lbl_export_json,
+        lbl_import_json,
+        lbl_import_csv,
+        lbl_hce,
+        has_records,
+        hce_active,
+    ) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &g.tools_write;
+        let cnt = w.profiles.len().to_string();
+        (
+            g.t("tools_write_more_title").to_string(),
+            g.t("tools_write_opt_quick").to_string(),
+            g.t("tools_write_opt_profiles").to_string(),
+            g.t("tools_write_opt_batch_hce").to_string(),
+            g.t("tools_write_clear_list").to_string(),
+            g.t("tools_write_import_last").to_string(),
+            g.t("tools_write_save_profile").to_string(),
+            g.t_vars("tools_write_saved_profiles", &[("count", &cnt)]),
+            g.t("tools_write_export_json").to_string(),
+            g.t("tools_write_import_json").to_string(),
+            g.t("tools_write_import_csv").to_string(),
+            if w.hce_active {
+                g.t("tools_write_hce_stop").to_string()
+            } else {
+                g.t("tools_write_hce_emulate").to_string()
+            },
+            !w.records.is_empty(),
+            w.hce_active,
+        )
+    };
+
+    let more_back_id = ui.make_persistent_id(("nb_w_more_back", pass_tag));
+    if render_nav_header(ui, pal, &title, more_back_id, None) {
+        *action = Some(WriteAction::BackLeftToRoot);
+    }
+
+    ui.add_space(8.0);
+    let sync_connected = snap.tools_sync_enabled && snap.driver_online && snap.connected;
+
+    ScrollArea::vertical()
+        .id_salt(("nb_w_more_scroll", pass_tag))
+        .max_height(ui.available_height().max(80.0))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(sec_quick)
+                    .font(semibold(11.5))
+                    .color(pal.accent_on_soft),
+            );
+            ui.add_space(4.0);
+            if render_option_row(ui, pal, glyph::INK_ERASER, &lbl_clear, has_records, false) {
+                *action = Some(WriteAction::ClearRecords);
+            }
+            ui.add_space(5.0);
+            if render_option_row(
+                ui,
+                pal,
+                glyph::NFC,
+                &lbl_import_last,
+                snap.last_scan_has_records,
+                false,
+            ) {
+                *action = Some(WriteAction::ImportFromLastTag);
+            }
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(sec_prof)
+                    .font(semibold(11.5))
+                    .color(pal.accent_on_soft),
+            );
+            ui.add_space(4.0);
+            if render_option_row(ui, pal, glyph::BOOKMARK_ADD, &lbl_save_prof, has_records, false) {
+                *action = Some(WriteAction::OpenSaveProfile);
+            }
+            ui.add_space(5.0);
+            if render_option_row(ui, pal, glyph::BOOKMARKS, &lbl_saved_prof, true, false) {
+                *action = Some(WriteAction::OpenProfilesList);
+            }
+            ui.add_space(5.0);
+            if render_option_row(ui, pal, glyph::FILE_EXPORT, &lbl_export_json, true, false) {
+                *action = Some(WriteAction::ExportProfilesJson);
+            }
+            ui.add_space(5.0);
+            if render_option_row(ui, pal, glyph::DOWNLOAD, &lbl_import_json, true, false) {
+                *action = Some(WriteAction::ImportProfilesJson);
+            }
+
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(sec_batch)
+                    .font(semibold(11.5))
+                    .color(pal.accent_on_soft),
+            );
+            ui.add_space(4.0);
+            if render_option_row(ui, pal, glyph::TABLE_CHART, &lbl_import_csv, true, false) {
+                *action = Some(WriteAction::ImportCsvBatches);
+            }
+            ui.add_space(5.0);
+            if render_option_row(
+                ui,
+                pal,
+                glyph::CONTACTLESS,
+                &lbl_hce,
+                sync_connected && (has_records || hce_active),
+                hce_active,
+            ) {
+                *action = Some(WriteAction::ToggleHce);
+            }
+        });
+}
+
+fn render_option_row(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    icon_ch: char,
+    label: &str,
+    enabled: bool,
+    active_tint: bool,
+) -> bool {
+    let w = ui.available_width();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), sense);
+    let bg = if active_tint {
+        pal.accent_soft
+    } else if enabled && resp.hovered() {
+        pal.surface_elevated
+    } else {
+        pal.surface_card
+    };
+    let border = if active_tint || (enabled && resp.hovered()) {
+        pal.accent_border
+    } else {
+        pal.outline
+    };
+    ui.painter().rect(
+        r,
+        CornerRadius::same(8),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let fg = if !enabled {
+        pal.on_surface_muted.linear_multiply(0.55)
+    } else if active_tint {
+        pal.accent_on_soft
+    } else {
+        pal.on_surface
+    };
+    paint_glyph(
+        ui.painter(),
+        Pos2::new(r.min.x + 18.0, r.center().y),
+        icon_ch,
+        16.0,
+        if active_tint || enabled {
+            pal.accent_on_soft
+        } else {
+            fg
+        },
+    );
+    let font = semibold(12.2);
+    let gal = ui.painter().layout_no_wrap(label.to_string(), font.clone(), fg);
+    let dy = cap_center_offset_y(ui.painter(), &font);
+    ui.painter()
+        .galley(Pos2::new(r.min.x + 38.0, r.center().y - dy), gal, fg);
+    paint_glyph(
+        ui.painter(),
+        Pos2::new(r.max.x - 16.0, r.center().y),
+        glyph::CHEVRON_RIGHT,
+        15.0,
+        if enabled { pal.on_surface_muted } else { fg },
+    );
+    enabled && resp.clicked()
+}
+
+fn render_right_view(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    view: WriteRightView,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    match view {
+        WriteRightView::Queue => render_right_queue(core, ui, pal, snap, pass_tag, action),
+        WriteRightView::RecordForm => render_right_form(core, ui, pal, snap, pass_tag, action),
+        WriteRightView::Picker => render_right_picker(core, ui, pal, snap, pass_tag, action),
+        WriteRightView::Profiles => render_right_profiles(core, ui, pal, snap, pass_tag, action),
+        WriteRightView::SaveProfile => {
+            render_right_save_profile(core, ui, pal, snap, pass_tag, action)
+        }
+    }
+}
+
+fn render_right_queue(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (
+        title,
+        empty_msg,
+        cap_lbl,
+        verify_lbl,
+        records,
+        verify,
+        used_bytes,
+        write_lbl,
+        write_busy,
+        waiting,
+    ) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &g.tools_write;
+        let cnt = w.records.len().to_string();
+        let bytes = calculate_message_byte_size(&w.records);
+        let b_str = bytes.to_string();
+        (
+            g.t_vars("tools_write_queue_title", &[("count", &cnt)]),
+            g.t("tools_write_queue_empty").to_string(),
+            g.t("tools_write_capacity_label").to_string(),
+            g.t("tools_write_verify_label").to_string(),
+            w.records.clone(),
+            w.verify_after_write,
+            bytes,
+            g.t_vars("tools_write_btn", &[("bytes", &b_str)]),
+            w.write_busy,
+            w.waiting_for_tag,
+        )
+    };
+
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).font(semibold(15.5)).color(pal.on_surface));
+        if !records.is_empty() {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                if dresp.hovered() {
+                    ui.painter().rect_filled(dr, CornerRadius::same(6), pal.red_soft);
+                }
+                paint_glyph(
+                    ui.painter(),
+                    dr.center(),
+                    glyph::DELETE_SWEEP,
+                    15.0,
+                    if dresp.hovered() {
+                        pal.red_disconnect
+                    } else {
+                        pal.on_surface_muted
+                    },
+                );
+                if dresp.clicked() {
+                    *action = Some(WriteAction::ClearRecords);
+                }
+            });
+        }
+    });
+
+    ui.add_space(8.0);
+    let footer_h = 98.0;
+    let scroll_h = (ui.available_height() - footer_h).max(60.0);
+
+    ScrollArea::vertical()
+        .id_salt(("nb_w_queue_scroll", pass_tag))
+        .min_scrolled_height(scroll_h)
+        .max_height(scroll_h)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if records.is_empty() {
+                let ew = ui.available_width();
+                let (er, _) = ui.allocate_exact_size(Vec2::new(ew, scroll_h.min(180.0)), Sense::hover());
+                ui.painter().rect(
+                    er,
+                    CornerRadius::same(10),
+                    pal.surface_elevated,
+                    Stroke::new(1.0, pal.outline),
+                    StrokeKind::Inside,
+                );
+                paint_glyph(
+                    ui.painter(),
+                    Pos2::new(er.center().x, er.center().y - 16.0),
+                    glyph::EDIT,
+                    24.0,
+                    pal.on_surface_muted,
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new((ew - 32.0).max(100.0), 40.0),
+                    Layout::top_down(Align::Center),
+                    |_| {},
+                );
+                let gal = ui.painter().layout(
+                    empty_msg,
+                    FontId::proportional(11.8),
+                    pal.on_surface_muted,
+                    (ew - 36.0).max(120.0),
+                );
+                ui.painter().galley(
+                    Pos2::new(er.center().x - gal.size().x * 0.5, er.center().y + 6.0),
+                    gal,
+                    pal.on_surface_muted,
+                );
+            } else {
+                let len = records.len();
+                for (idx, spec) in records.iter().enumerate() {
+                    let meta = meta_for_type(spec.record_type);
+                    let raw_len = spec_to_raw_record(spec).serialized_length();
+                    let summary = summarize_spec(spec);
+                    let rw = ui.available_width();
+                    let (r, resp) =
+                        ui.allocate_exact_size(Vec2::new(rw, 52.0), Sense::click());
+                    let body_hovered = resp.hovered();
+                    ui.painter().rect(
+                        r,
+                        CornerRadius::same(9),
+                        if body_hovered {
+                            pal.surface_elevated
+                        } else {
+                            pal.surface
+                        },
+                        Stroke::new(
+                            1.0,
+                            if body_hovered { pal.accent_border } else { pal.outline },
+                        ),
+                        StrokeKind::Inside,
+                    );
+
+                    let ic_pos = Pos2::new(r.min.x + 20.0, r.center().y);
+                    ui.painter().circle_filled(ic_pos, 13.0, pal.accent_soft);
+                    paint_glyph(ui.painter(), ic_pos, meta.symbol, 14.0, pal.accent_on_soft);
+
+                    let actions_w = 88.0;
+                    let text_max_w = (r.width() - 44.0 - actions_w).max(60.0);
+                    ui.painter().text(
+                        Pos2::new(r.min.x + 40.0, r.min.y + 8.0),
+                        egui::Align2::LEFT_TOP,
+                        meta.title(snap.lang_is_es),
+                        semibold(12.2),
+                        pal.on_surface,
+                    );
+                    ui.painter().text(
+                        Pos2::new(r.min.x + 40.0, r.min.y + 26.0),
+                        egui::Align2::LEFT_TOP,
+                        ellipsize(&summary, text_max_w, 11.2),
+                        FontId::proportional(11.2),
+                        pal.on_surface_muted,
+                    );
+
+                    // Size pill + reorder + delete buttons
+                    let mut x = r.max.x - 8.0;
+                    let del_r = Rect::from_min_size(Pos2::new(x - 22.0, r.center().y - 11.0), Vec2::splat(22.0));
+                    let del_resp = ui.interact(del_r, ui.make_persistent_id(("nb_wq_del", idx, pass_tag)), Sense::click());
+                    paint_glyph(
+                        ui.painter(),
+                        del_r.center(),
+                        glyph::DELETE,
+                        14.0,
+                        if del_resp.hovered() { pal.red_disconnect } else { pal.on_surface_muted },
+                    );
+                    if del_resp.clicked() {
+                        *action = Some(WriteAction::DeleteRecord(idx));
+                    }
+                    x -= 24.0;
+
+                    if idx + 1 < len {
+                        let dn_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
+                        let dn_resp = ui.interact(dn_r, ui.make_persistent_id(("nb_wq_dn", idx, pass_tag)), Sense::click());
+                        paint_glyph(
+                            ui.painter(),
+                            dn_r.center(),
+                            glyph::KEYBOARD_ARROW_DOWN,
+                            15.0,
+                            if dn_resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
+                        );
+                        if dn_resp.clicked() {
+                            *action = Some(WriteAction::MoveRecord { idx, delta: 1 });
+                        }
+                    }
+                    x -= 20.0;
+
+                    if idx > 0 {
+                        let up_r = Rect::from_min_size(Pos2::new(x - 20.0, r.center().y - 11.0), Vec2::splat(20.0));
+                        let up_resp = ui.interact(up_r, ui.make_persistent_id(("nb_wq_up", idx, pass_tag)), Sense::click());
+                        paint_glyph(
+                            ui.painter(),
+                            up_r.center(),
+                            glyph::KEYBOARD_ARROW_UP,
+                            15.0,
+                            if up_resp.hovered() { pal.on_surface } else { pal.on_surface_muted },
+                        );
+                        if up_resp.clicked() {
+                            *action = Some(WriteAction::MoveRecord { idx, delta: -1 });
+                        }
+                    }
+                    x -= 24.0;
+
+                    let sz_txt = format!("{raw_len} B");
+                    let sz_gal = ui.painter().layout_no_wrap(sz_txt, FontId::proportional(10.5), pal.on_surface_muted);
+                    ui.painter().galley(
+                        Pos2::new(x - sz_gal.size().x, r.min.y + 10.0),
+                        sz_gal,
+                        pal.on_surface_muted,
+                    );
+
+                    if resp.clicked() && !del_resp.clicked() {
+                        *action = Some(WriteAction::EditRecord(idx));
+                    }
+                    ui.add_space(6.0);
+                }
+            }
+        });
+
+    // ── Footer fijo: capacidad + toggle + botón Escribir ───────────────────
+    ui.add_space(6.0);
+    let sep_w = ui.available_width();
+    let (sep_r, _) = ui.allocate_exact_size(Vec2::new(sep_w, 1.0), Sense::hover());
+    ui.painter().line_segment(
+        [sep_r.left_center(), sep_r.right_center()],
+        Stroke::new(1.0, pal.outline),
+    );
+    ui.add_space(6.0);
+
+    let cap_max = snap.last_scan_capacity.unwrap_or(504);
+    let ratio = (used_bytes as f32 / cap_max.max(1) as f32).clamp(0.0, 1.0);
+    let bar_col = if used_bytes > cap_max {
+        pal.red_disconnect
+    } else if ratio >= 0.8 {
+        pal.amber_pause
+    } else {
+        pal.accent
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(cap_lbl).size(11.5).color(pal.on_surface_muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{used_bytes} / {cap_max} bytes"))
+                    .font(semibold(11.5))
+                    .color(if used_bytes > cap_max {
+                        pal.red_disconnect
+                    } else {
+                        pal.on_surface
+                    }),
+            );
+        });
+    });
+    let prog_w = ui.available_width();
+    let (prog_r, _) = ui.allocate_exact_size(Vec2::new(prog_w, 5.0), Sense::hover());
+    ui.painter().rect_filled(prog_r, CornerRadius::same(3), pal.surface_elevated);
+    if used_bytes > 0 {
+        let fill_w = (prog_w * ratio).max(6.0);
+        ui.painter().rect_filled(
+            Rect::from_min_size(prog_r.min, Vec2::new(fill_w, 5.0)),
+            CornerRadius::same(3),
+            bar_col,
+        );
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(verify_lbl.clone())
+                .size(11.8)
+                .color(pal.on_surface_muted),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if toggle_switch(ui, pal, verify, &verify_lbl) {
+                *action = Some(WriteAction::ToggleVerify);
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+    let can_write = !records.is_empty() && !snap.read_only_mode && !write_busy;
+    let btn_w = ui.available_width();
+    let sense = if can_write { Sense::click() } else { Sense::hover() };
+    let (br, bresp) = ui.allocate_exact_size(Vec2::new(btn_w, 36.0), sense);
+    let btn_bg = if !can_write {
+        pal.surface_elevated
+    } else if bresp.hovered() {
+        Color32::from_rgb(
+            pal.accent.r().saturating_add(14),
+            pal.accent.g().saturating_add(14),
+            pal.accent.b().saturating_add(14),
+        )
+    } else {
+        pal.accent
+    };
+    let btn_fg = if can_write {
+        pal.on_accent
+    } else {
+        pal.on_surface_muted
+    };
+    ui.painter().rect(
+        br,
+        CornerRadius::same(9),
+        btn_bg,
+        Stroke::new(1.0, if can_write { pal.accent } else { pal.outline }),
+        StrokeKind::Inside,
+    );
+    let b_font = semibold(12.8);
+    let b_text = if waiting {
+        if snap.lang_is_es { "Esperando etiqueta...".to_string() } else { "Waiting for tag...".to_string() }
+    } else {
+        write_lbl
+    };
+    let b_gal = ui.painter().layout_no_wrap(b_text, b_font.clone(), btn_fg);
+    let ic_w = 15.0;
+    let gap = 7.0;
+    let tot = ic_w + gap + b_gal.size().x;
+    let sx = br.center().x - tot * 0.5;
+    paint_glyph(ui.painter(), Pos2::new(sx + ic_w * 0.5, br.center().y), glyph::NFC, ic_w, btn_fg);
+    let bdy = cap_center_offset_y(ui.painter(), &b_font);
+    ui.painter().galley(
+        Pos2::new(sx + ic_w + gap, br.center().y - bdy),
+        b_gal,
+        btn_fg,
+    );
+    if can_write && bresp.clicked() {
+        *action = Some(WriteAction::TriggerWriteNow);
+    }
+}
+
+fn render_right_form(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (rtype, is_editing, cancel_lbl, save_lbl, add_lbl) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &g.tools_write;
+        (
+            w.form_type,
+            w.form_editing_id.is_some(),
+            g.t("tools_write_cancel").to_string(),
+            g.t("tools_write_save").to_string(),
+            g.t("tools_write_add").to_string(),
+        )
+    };
+    let meta = meta_for_type(rtype);
+    let show_search_btn = has_picker(rtype);
+
+    let wf_back_id = ui.make_persistent_id(("nb_wf_back2", pass_tag));
+    let wf_search_id = ui.make_persistent_id(("nb_wf_search_top", pass_tag));
+    let (back_clk, extra_clk) = render_nav_header_pair(
+        ui,
+        pal,
+        meta.title(snap.lang_is_es),
+        wf_back_id,
+        if show_search_btn {
+            Some((glyph::SEARCH, wf_search_id))
+        } else {
+            None
+        },
+    );
+    if back_clk {
+        *action = Some(WriteAction::CancelRecordForm);
+    } else if extra_clk {
+        *action = Some(WriteAction::OpenPicker);
+    }
+
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(meta.desc(snap.lang_is_es))
+            .size(11.5)
+            .color(pal.on_surface_muted),
+    );
+    ui.add_space(8.0);
+
+    let footer_h = 52.0;
+    let scroll_h = (ui.available_height() - footer_h).max(60.0);
+
+    let preview_bytes = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &mut g.tools_write;
+        ScrollArea::vertical()
+            .id_salt(("nb_wf_scroll", rtype, pass_tag))
+            .max_height(scroll_h)
+            .min_scrolled_height(scroll_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for fd in meta.fields {
+                    ui.label(
+                        RichText::new(fd.label(snap.lang_is_es))
+                            .font(semibold(11.5))
+                            .color(pal.on_surface_muted),
+                    );
+                    ui.add_space(3.0);
+                    let val = w.form_fields.entry(fd.key.to_string()).or_default();
+                    if !fd.options.is_empty() {
+                        let cur_label = val.as_str();
+                        egui::ComboBox::from_id_salt(("nb_wf_combo", fd.key, pass_tag))
+                            .selected_text(cur_label)
+                            .width(ui.available_width() - 4.0)
+                            .show_ui(ui, |ui| {
+                                for opt in fd.options {
+                                    ui.selectable_value(val, (*opt).to_string(), *opt);
+                                }
+                            });
+                    } else if fd.multiline {
+                        let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
+                        ui.add_sized(
+                            Vec2::new(ui.available_width() - 4.0, 58.0),
+                            egui::TextEdit::multiline(val)
+                                .id(ed_id)
+                                .hint_text(fd.placeholder(snap.lang_is_es))
+                                .desired_rows(3),
+                        );
+                    } else {
+                        let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
+                        ui.add_sized(
+                            Vec2::new(ui.available_width() - 4.0, 28.0),
+                            egui::TextEdit::singleline(val)
+                                .id(ed_id)
+                                .hint_text(fd.placeholder(snap.lang_is_es)),
+                        );
+                    }
+                    ui.add_space(8.0);
+                }
+
+                if rtype == NdefRecordType::Print3dFilament
+                    && ui
+                        .small_button(if snap.lang_is_es {
+                            "Limpiar campos"
+                        } else {
+                            "Clear fields"
+                        })
+                        .clicked()
+                {
+                    *action = Some(WriteAction::ClearFormFields);
+                }
+            });
+
+        let temp_spec = NdefRecordSpec {
+            id: String::new(),
+            record_type: w.form_type,
+            fields: w.form_fields.clone(),
+            raw_payload_hex: w.form_raw_hex.clone(),
+        };
+        spec_to_raw_record(&temp_spec).serialized_length()
+    };
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("~{preview_bytes} bytes"))
+                .size(11.0)
+                .color(pal.on_surface_muted),
+        );
+    });
+    ui.add_space(4.0);
+
+    let full_w = ui.available_width();
+    let gap = 8.0;
+    let half_w = ((full_w - gap) * 0.5).max(80.0);
+    ui.horizontal(|ui| {
+        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+        paint_centered_btn(
+            ui.painter(),
+            cr,
+            pal,
+            false,
+            cresp.hovered(),
+            None,
+            &cancel_lbl,
+        );
+        if cresp.clicked() {
+            *action = Some(WriteAction::CancelRecordForm);
+        }
+
+        ui.add_space(gap);
+
+        let primary_lbl = if is_editing { &save_lbl } else { &add_lbl };
+        let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half_w, 32.0), Sense::click());
+        paint_centered_btn(
+            ui.painter(),
+            sr,
+            pal,
+            true,
+            sresp.hovered(),
+            Some(glyph::CHECK),
+            primary_lbl,
+        );
+        if sresp.clicked() {
+            *action = Some(WriteAction::SaveRecordForm);
+        }
+    });
+}
+
+fn render_right_picker(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (rtype, search_ph, play_lbl, play_ph, file_lbl, no_res, scanning_lbl) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.tools_write.form_type,
+            g.t("tools_write_search_presets").to_string(),
+            g.t("tools_write_play_lookup").to_string(),
+            g.t("tools_write_play_ph").to_string(),
+            g.t("tools_write_file_pick").to_string(),
+            g.t("tools_write_no_results").to_string(),
+            g.t("tools_write_scanning").to_string(),
+        )
+    };
+
+    let title = match (rtype, snap.lang_is_es) {
+        (NdefRecordType::Social, true) => "Elegir red social",
+        (NdefRecordType::Social, false) => "Choose social network",
+        (NdefRecordType::Search, true) => "Elegir buscador",
+        (NdefRecordType::Search, false) => "Choose search engine",
+        (NdefRecordType::PaymentLink, true) => "Elegir proveedor de pago",
+        (NdefRecordType::PaymentLink, false) => "Choose payment provider",
+        (NdefRecordType::Video, true) => "Elegir plataforma de vídeo",
+        (NdefRecordType::Video, false) => "Choose video platform",
+        (NdefRecordType::Application, true) => "Buscar app Android (Play Store)",
+        (NdefRecordType::Application, false) => "Lookup Android app (Play Store)",
+        (NdefRecordType::WifiWsc, true) => "Redes Wi-Fi de Windows",
+        (NdefRecordType::WifiWsc, false) => "Windows Wi-Fi profiles",
+        (NdefRecordType::BluetoothOob, true) => "Dispositivos Bluetooth",
+        (NdefRecordType::BluetoothOob, false) => "Bluetooth devices",
+        (NdefRecordType::FileLink, true) => "Seleccionar archivo",
+        (NdefRecordType::FileLink, false) => "Select file",
+        _ => "Selector",
+    };
+
+    let needs_refresh = matches!(rtype, NdefRecordType::WifiWsc | NdefRecordType::BluetoothOob);
+    let wp_back_id = ui.make_persistent_id(("nb_wp_back", pass_tag));
+    let wp_ref_id = ui.make_persistent_id(("nb_wp_refresh", pass_tag));
+    let (back_clk, extra_clk) = render_nav_header_pair(
+        ui,
+        pal,
+        title,
+        wp_back_id,
+        if needs_refresh {
+            Some((glyph::REFRESH, wp_ref_id))
+        } else {
+            None
+        },
+    );
+    if back_clk {
+        *action = Some(WriteAction::BackToRecordForm);
+    } else if extra_clk {
+        match rtype {
+            NdefRecordType::WifiWsc => *action = Some(WriteAction::RefreshWifi),
+            NdefRecordType::BluetoothOob => *action = Some(WriteAction::RefreshBt),
+            _ => {}
+        }
+    }
+
+    ui.add_space(8.0);
+
+    match rtype {
+        NdefRecordType::Social
+        | NdefRecordType::Search
+        | NdefRecordType::PaymentLink
+        | NdefRecordType::Video => {
+            let wp_search_id = ui.make_persistent_id(("nb_wp_search", pass_tag));
+            let query = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let q = &mut g.tools_write.picker_search;
+                render_search_box(ui, pal, q, &search_ph, wp_search_id);
+                q.trim().to_ascii_lowercase()
+            };
+            ui.add_space(8.0);
+
+            let (presets, target_field): (&[CatalogPreset], &'static str) = match rtype {
+                NdefRecordType::Social => (SOCIAL_PRESETS, "network"),
+                NdefRecordType::Search => (SEARCH_PRESETS, "engine"),
+                NdefRecordType::PaymentLink => (PAYMENT_PRESETS, "provider"),
+                _ => (VIDEO_PRESETS, "url"),
+            };
+            let show_currency = rtype == NdefRecordType::PaymentLink;
+
+            ScrollArea::vertical()
+                .id_salt(("nb_wp_preset_scroll", rtype, pass_tag))
+                .max_height(ui.available_height().max(80.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let mut count = 0;
+                    for p in presets {
+                        if !query.is_empty()
+                            && !p.name.to_ascii_lowercase().contains(&query)
+                            && !p.subtitle.to_ascii_lowercase().contains(&query)
+                        {
+                            continue;
+                        }
+                        count += 1;
+                        let row_w = ui.available_width();
+                        let (r, resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 42.0), Sense::click());
+                        ui.painter().rect(
+                            r,
+                            CornerRadius::same(8),
+                            if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                            Stroke::new(1.0, if resp.hovered() { pal.accent_border } else { pal.outline }),
+                            StrokeKind::Inside,
+                        );
+                        let ic_c = Pos2::new(r.min.x + 20.0, r.center().y);
+                        ui.painter().circle_filled(ic_c, 12.0, pal.accent_soft);
+                        if p.is_custom {
+                            paint_glyph(ui.painter(), ic_c, glyph::TUNE, 13.0, pal.accent_on_soft);
+                        } else {
+                            let mono = p.name.chars().next().unwrap_or('•').to_string();
+                            ui.painter().text(
+                                ic_c,
+                                egui::Align2::CENTER_CENTER,
+                                mono,
+                                semibold(11.5),
+                                pal.accent_on_soft,
+                            );
+                        }
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 38.0, r.min.y + 6.0),
+                            egui::Align2::LEFT_TOP,
+                            p.name,
+                            semibold(12.2),
+                            pal.on_surface,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 38.0, r.min.y + 22.0),
+                            egui::Align2::LEFT_TOP,
+                            p.subtitle,
+                            FontId::proportional(10.5),
+                            pal.on_surface_muted,
+                        );
+                        if resp.clicked() {
+                            *action = Some(WriteAction::ApplyPreset {
+                                field: target_field,
+                                value: p.prefix_or_value.to_string(),
+                                extra: None,
+                            });
+                        }
+                        ui.add_space(4.0);
+                    }
+                    if show_currency && query.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(if snap.lang_is_es { "Divisas rápidas" } else { "Quick currencies" })
+                                .font(semibold(11.5))
+                                .color(pal.accent_on_soft),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for code in CURRENCY_CODES {
+                                if ui.small_button(*code).clicked() {
+                                    *action = Some(WriteAction::ApplyPreset {
+                                        field: "currency",
+                                        value: (*code).to_string(),
+                                        extra: None,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    if count == 0 {
+                        ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                    }
+                });
+        }
+        NdefRecordType::Application => {
+            let play_in_id = ui.make_persistent_id(("nb_wp_play_in", pass_tag));
+            let (play_val, busy, status_msg) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let w = &mut g.tools_write;
+                ui.add_sized(
+                    Vec2::new(ui.available_width() - 4.0, 28.0),
+                    egui::TextEdit::singleline(&mut w.play_input)
+                        .id(play_in_id)
+                        .hint_text(&play_ph),
+                );
+                (w.play_input.clone(), w.play_busy, w.play_status.clone())
+            };
+            ui.add_space(8.0);
+            let bw = ui.available_width();
+            let (br, bresp) = ui.allocate_exact_size(
+                Vec2::new(bw, 32.0),
+                if !busy { Sense::click() } else { Sense::hover() },
+            );
+            paint_centered_btn(
+                ui.painter(),
+                br,
+                pal,
+                !busy,
+                bresp.hovered(),
+                Some(glyph::SEARCH),
+                if busy { &scanning_lbl } else { &play_lbl },
+            );
+            if !busy && bresp.clicked() {
+                *action = Some(WriteAction::LookupPlayStore(play_val));
+            }
+            if let Some(st) = status_msg {
+                ui.add_space(6.0);
+                ui.label(RichText::new(st).size(11.5).color(pal.amber_pause));
+            }
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(if snap.lang_is_es { "Apps frecuentes" } else { "Common apps" })
+                    .font(semibold(11.5))
+                    .color(pal.accent_on_soft),
+            );
+            ui.add_space(4.0);
+            let apps = [
+                ("NFC Bridge", "com.nfcbridge.lite"),
+                ("NFC Bridge Tools", "com.nfcbridge.tools"),
+                ("WhatsApp", "com.whatsapp"),
+                ("Spotify", "com.spotify.music"),
+                ("YouTube", "com.google.android.youtube"),
+                ("Google Maps", "com.google.android.apps.maps"),
+            ];
+            ScrollArea::vertical()
+                .id_salt(("nb_wp_apps_scroll", pass_tag))
+                .max_height(ui.available_height().max(60.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for (name, pkg) in apps {
+                        let rw = ui.available_width();
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 38.0), Sense::click());
+                        ui.painter().rect(
+                            r,
+                            CornerRadius::same(8),
+                            if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                            Stroke::new(1.0, pal.outline),
+                            StrokeKind::Inside,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 12.0, r.min.y + 6.0),
+                            egui::Align2::LEFT_TOP,
+                            name,
+                            semibold(12.0),
+                            pal.on_surface,
+                        );
+                        ui.painter().text(
+                            Pos2::new(r.min.x + 12.0, r.min.y + 21.0),
+                            egui::Align2::LEFT_TOP,
+                            pkg,
+                            FontId::monospace(10.3),
+                            pal.on_surface_muted,
+                        );
+                        if resp.clicked() {
+                            *action = Some(WriteAction::ApplyPreset {
+                                field: "package",
+                                value: pkg.to_string(),
+                                extra: None,
+                            });
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+        }
+        NdefRecordType::WifiWsc => {
+            let wifi_s_id = ui.make_persistent_id(("nb_wp_wifi_s", pass_tag));
+            let (profiles, loading, query) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let q = &mut g.tools_write.picker_search;
+                render_search_box(ui, pal, q, &search_ph, wifi_s_id);
+                let w = &g.tools_write;
+                (
+                    w.wifi_profiles.clone(),
+                    w.wifi_loading,
+                    w.picker_search.trim().to_ascii_lowercase(),
+                )
+            };
+            ui.add_space(8.0);
+            if loading {
+                ui.label(RichText::new(&scanning_lbl).size(12.0).color(pal.on_surface_muted));
+            } else {
+                ScrollArea::vertical()
+                    .id_salt(("nb_wp_wifi_scroll", pass_tag))
+                    .max_height(ui.available_height().max(60.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut any = false;
+                        for wp in profiles {
+                            if !query.is_empty() && !wp.ssid.to_ascii_lowercase().contains(&query) {
+                                continue;
+                            }
+                            any = true;
+                            let rw = ui.available_width();
+                            let (r, resp) =
+                                ui.allocate_exact_size(Vec2::new(rw, 40.0), Sense::click());
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(8),
+                                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                Stroke::new(1.0, pal.outline),
+                                StrokeKind::Inside,
+                            );
+                            paint_glyph(
+                                ui.painter(),
+                                Pos2::new(r.min.x + 18.0, r.center().y),
+                                glyph::WIFI,
+                                15.0,
+                                pal.accent_on_soft,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 36.0, r.min.y + 6.0),
+                                egui::Align2::LEFT_TOP,
+                                &wp.ssid,
+                                semibold(12.0),
+                                pal.on_surface,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 36.0, r.min.y + 22.0),
+                                egui::Align2::LEFT_TOP,
+                                format!("{} • {}", wp.auth, wp.enc),
+                                FontId::proportional(10.5),
+                                pal.on_surface_muted,
+                            );
+                            if resp.clicked() {
+                                *action = Some(WriteAction::ApplyWifi(wp));
+                            }
+                            ui.add_space(4.0);
+                        }
+                        if !any {
+                            ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                        }
+                    });
+            }
+        }
+        NdefRecordType::BluetoothOob => {
+            let bt_s_id = ui.make_persistent_id(("nb_wp_bt_s", pass_tag));
+            let (devices, loading, query) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let q = &mut g.tools_write.picker_search;
+                render_search_box(ui, pal, q, &search_ph, bt_s_id);
+                let w = &g.tools_write;
+                (
+                    w.bt_devices.clone(),
+                    w.bt_loading,
+                    w.picker_search.trim().to_ascii_lowercase(),
+                )
+            };
+            ui.add_space(8.0);
+            if loading {
+                ui.label(RichText::new(&scanning_lbl).size(12.0).color(pal.on_surface_muted));
+            } else {
+                ScrollArea::vertical()
+                    .id_salt(("nb_wp_bt_scroll", pass_tag))
+                    .max_height(ui.available_height().max(60.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut any = false;
+                        for bt in devices {
+                            if !query.is_empty()
+                                && !bt.name.to_ascii_lowercase().contains(&query)
+                                && !bt.mac.to_ascii_lowercase().contains(&query)
+                            {
+                                continue;
+                            }
+                            any = true;
+                            let rw = ui.available_width();
+                            let (r, resp) =
+                                ui.allocate_exact_size(Vec2::new(rw, 40.0), Sense::click());
+                            ui.painter().rect(
+                                r,
+                                CornerRadius::same(8),
+                                if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                                Stroke::new(1.0, pal.outline),
+                                StrokeKind::Inside,
+                            );
+                            paint_glyph(
+                                ui.painter(),
+                                Pos2::new(r.min.x + 18.0, r.center().y),
+                                glyph::BLUETOOTH,
+                                15.0,
+                                pal.accent_on_soft,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 36.0, r.min.y + 6.0),
+                                egui::Align2::LEFT_TOP,
+                                &bt.name,
+                                semibold(12.0),
+                                pal.on_surface,
+                            );
+                            ui.painter().text(
+                                Pos2::new(r.min.x + 36.0, r.min.y + 22.0),
+                                egui::Align2::LEFT_TOP,
+                                &bt.mac,
+                                FontId::monospace(10.5),
+                                pal.on_surface_muted,
+                            );
+                            if resp.clicked() {
+                                *action = Some(WriteAction::ApplyBt(bt));
+                            }
+                            ui.add_space(4.0);
+                        }
+                        if !any {
+                            ui.label(RichText::new(&no_res).size(12.0).color(pal.on_surface_muted));
+                        }
+                    });
+            }
+        }
+        NdefRecordType::FileLink => {
+            ui.label(
+                RichText::new(if snap.lang_is_es {
+                    "Elige un archivo local de Windows para generar su URI file:// o ingresa una URL web directamente."
+                } else {
+                    "Pick a local Windows file to build a file:// URI or type a remote URL."
+                })
+                .size(11.8)
+                .color(pal.on_surface_muted),
+            );
+            ui.add_space(10.0);
+            let bw = ui.available_width();
+            let (br, bresp) = ui.allocate_exact_size(Vec2::new(bw, 34.0), Sense::click());
+            paint_centered_btn(
+                ui.painter(),
+                br,
+                pal,
+                true,
+                bresp.hovered(),
+                Some(glyph::FOLDER_OPEN),
+                &file_lbl,
+            );
+            if bresp.clicked() {
+                *action = Some(WriteAction::PickFileForRecord);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn render_right_profiles(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    _snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, search_ph, empty_lbl, load_lbl) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            g.t("tools_write_profiles_title").to_string(),
+            g.t("tools_write_search_presets").to_string(),
+            g.t("tools_write_profiles_empty").to_string(),
+            g.t("tools_write_profile_load").to_string(),
+        )
+    };
+    let prof_back_id = ui.make_persistent_id(("nb_wprof_back", pass_tag));
+    if render_nav_header(ui, pal, &title, prof_back_id, None) {
+        *action = Some(WriteAction::BackRightToQueue);
+    }
+    ui.add_space(8.0);
+    let prof_s_id = ui.make_persistent_id(("nb_wprof_s", pass_tag));
+    let (profiles, query) = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let q = &mut g.tools_write.profile_search;
+        render_search_box(ui, pal, q, &search_ph, prof_s_id);
+        (
+            g.tools_write.profiles.clone(),
+            g.tools_write.profile_search.trim().to_ascii_lowercase(),
+        )
+    };
+    ui.add_space(8.0);
+
+    ScrollArea::vertical()
+        .id_salt(("nb_wprof_scroll", pass_tag))
+        .max_height(ui.available_height().max(80.0))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut any = false;
+            for (idx, p) in profiles.iter().enumerate() {
+                if !query.is_empty()
+                    && !p.name.to_ascii_lowercase().contains(&query)
+                    && !p.notes.to_ascii_lowercase().contains(&query)
+                {
+                    continue;
+                }
+                any = true;
+                let rw = ui.available_width();
+                let bytes = calculate_message_byte_size(&p.records);
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(rw, 52.0), Sense::click());
+                ui.painter().rect(
+                    r,
+                    CornerRadius::same(9),
+                    if resp.hovered() { pal.surface_elevated } else { pal.surface },
+                    Stroke::new(1.0, pal.outline),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    Pos2::new(r.min.x + 12.0, r.min.y + 8.0),
+                    egui::Align2::LEFT_TOP,
+                    &p.name,
+                    semibold(12.2),
+                    pal.on_surface,
+                );
+                ui.painter().text(
+                    Pos2::new(r.min.x + 12.0, r.min.y + 27.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{} regs • {} B", p.records.len(), bytes),
+                    FontId::proportional(10.8),
+                    pal.on_surface_muted,
+                );
+                let del_r = Rect::from_min_size(Pos2::new(r.max.x - 28.0, r.center().y - 11.0), Vec2::splat(22.0));
+                let dresp = ui.interact(del_r, ui.make_persistent_id(("nb_wprof_del", idx, pass_tag)), Sense::click());
+                paint_glyph(
+                    ui.painter(),
+                    del_r.center(),
+                    glyph::DELETE,
+                    14.0,
+                    if dresp.hovered() { pal.red_disconnect } else { pal.on_surface_muted },
+                );
+                if dresp.clicked() {
+                    *action = Some(WriteAction::DeleteProfile(p.id.clone()));
+                }
+                let lr = Rect::from_min_size(Pos2::new(r.max.x - 92.0, r.center().y - 11.0), Vec2::new(58.0, 22.0));
+                let lresp = ui.interact(lr, ui.make_persistent_id(("nb_wprof_load", idx, pass_tag)), Sense::click());
+                paint_centered_btn(ui.painter(), lr, pal, true, lresp.hovered(), None, &load_lbl);
+                if lresp.clicked() || (resp.clicked() && !dresp.clicked()) {
+                    *action = Some(WriteAction::LoadProfile(idx));
+                }
+                ui.add_space(5.0);
+            }
+            if !any {
+                ui.label(RichText::new(&empty_lbl).size(12.0).color(pal.on_surface_muted));
+            }
+        });
+}
+
+fn render_right_save_profile(
+    core: &Arc<Mutex<SharedUiCore>>,
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    _snap: &WriteSnapshot,
+    pass_tag: &str,
+    action: &mut Option<WriteAction>,
+) {
+    let (title, name_lbl, notes_lbl, save_lbl, cancel_lbl, rec_cnt, total_b) = {
+        let g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &g.tools_write;
+        (
+            g.t("tools_write_save_profile").to_string(),
+            g.t("tools_write_profile_name").to_string(),
+            g.t("tools_write_profile_notes").to_string(),
+            g.t("tools_write_save").to_string(),
+            g.t("tools_write_cancel").to_string(),
+            w.records.len(),
+            calculate_message_byte_size(&w.records),
+        )
+    };
+    let sp_back_id = ui.make_persistent_id(("nb_wsp_back", pass_tag));
+    if render_nav_header(ui, pal, &title, sp_back_id, None) {
+        *action = Some(WriteAction::BackRightToQueue);
+    }
+    ui.add_space(10.0);
+    let sp_name_id = ui.make_persistent_id(("nb_wsp_name", pass_tag));
+    let sp_notes_id = ui.make_persistent_id(("nb_wsp_notes", pass_tag));
+    {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let w = &mut g.tools_write;
+        ui.label(RichText::new(&name_lbl).font(semibold(11.5)).color(pal.on_surface_muted));
+        ui.add_space(3.0);
+        ui.add_sized(
+            Vec2::new(ui.available_width() - 4.0, 28.0),
+            egui::TextEdit::singleline(&mut w.save_prof_name)
+                .id(sp_name_id)
+                .hint_text(&name_lbl),
+        );
+        ui.add_space(10.0);
+        ui.label(RichText::new(&notes_lbl).font(semibold(11.5)).color(pal.on_surface_muted));
+        ui.add_space(3.0);
+        ui.add_sized(
+            Vec2::new(ui.available_width() - 4.0, 62.0),
+            egui::TextEdit::multiline(&mut w.save_prof_notes)
+                .id(sp_notes_id)
+                .hint_text(&notes_lbl),
+        );
+    }
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(format!("{rec_cnt} NDEF • {total_b} bytes"))
+            .size(11.5)
+            .color(pal.on_surface_muted),
+    );
+    ui.add_space(14.0);
+    let w = ui.available_width();
+    let half = ((w - 8.0) * 0.5).max(80.0);
+    ui.horizontal(|ui| {
+        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(half, 32.0), Sense::click());
+        paint_centered_btn(ui.painter(), cr, pal, false, cresp.hovered(), None, &cancel_lbl);
+        if cresp.clicked() {
+            *action = Some(WriteAction::BackRightToQueue);
+        }
+        ui.add_space(8.0);
+        let (sr, sresp) = ui.allocate_exact_size(Vec2::new(half, 32.0), Sense::click());
+        paint_centered_btn(
+            ui.painter(),
+            sr,
+            pal,
+            true,
+            sresp.hovered(),
+            Some(glyph::CHECK),
+            &save_lbl,
+        );
+        if sresp.clicked() {
+            *action = Some(WriteAction::CommitSaveProfile);
+        }
+    });
+}
+
+fn handle_write_action(
+    core: &Arc<Mutex<SharedUiCore>>,
+    snap: &WriteSnapshot,
+    act: WriteAction,
+    ctx: &egui::Context,
+) {
+    match act {
+        WriteAction::OpenAddRecord => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.add_search.clear();
+            g.tools_write.nav_left(WriteLeftView::AddRecord, 1.0);
+        }
+        WriteAction::OpenMoreOptions => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.nav_left(WriteLeftView::MoreOptions, 1.0);
+        }
+        WriteAction::BackLeftToRoot => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+        }
+        WriteAction::StartNewRecord(rtype) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.open_new_record_form(rtype);
+        }
+        WriteAction::EditRecord(idx) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(spec) = g.tools_write.records.get(idx).cloned() {
+                g.tools_write.open_existing_record_form(&spec);
+            }
+        }
+        WriteAction::MoveRecord { idx, delta } => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let new_idx = idx as isize + delta;
+            if new_idx >= 0 && (new_idx as usize) < g.tools_write.records.len() {
+                g.tools_write.records.swap(idx, new_idx as usize);
+            }
+        }
+        WriteAction::DeleteRecord(idx) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if idx < g.tools_write.records.len() {
+                g.tools_write.records.remove(idx);
+            }
+        }
+        WriteAction::ClearRecords => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.records.clear();
+        }
+        WriteAction::ClearFormFields => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.form_fields.clear();
+        }
+        WriteAction::SaveRecordForm => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            if let Some(edit_id) = w.form_editing_id.clone() {
+                if let Some(rec) = w.records.iter_mut().find(|r| r.id == edit_id) {
+                    rec.fields = w.form_fields.clone();
+                    rec.raw_payload_hex = w.form_raw_hex.clone();
+                }
+            } else {
+                w.records.push(NdefRecordSpec {
+                    id: next_unique_id("rec"),
+                    record_type: w.form_type,
+                    fields: w.form_fields.clone(),
+                    raw_payload_hex: w.form_raw_hex.clone(),
+                });
+            }
+            w.nav_right(WriteRightView::Queue, -1.0);
+        }
+        WriteAction::CancelRecordForm | WriteAction::BackRightToQueue => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.nav_right(WriteRightView::Queue, -1.0);
+        }
+        WriteAction::OpenPicker => {
+            let (rtype, need_wifi, need_bt, sink, c) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let w = &mut g.tools_write;
+                w.picker_search.clear();
+                let rtype = w.form_type;
+                let need_wifi = rtype == NdefRecordType::WifiWsc && !w.wifi_loaded_once && !w.wifi_loading;
+                let need_bt = rtype == NdefRecordType::BluetoothOob && !w.bt_loaded_once && !w.bt_loading;
+                if need_wifi {
+                    w.wifi_loading = true;
+                }
+                if need_bt {
+                    w.bt_loading = true;
+                }
+                w.nav_right(WriteRightView::Picker, 1.0);
+                (rtype, need_wifi, need_bt, w.async_updates.clone(), ctx.clone())
+            };
+            if need_wifi {
+                spawn_wifi_scan(sink.clone(), c.clone());
+            } else if need_bt {
+                spawn_bt_scan(sink, c);
+            }
+            let _ = rtype;
+        }
+        WriteAction::BackToRecordForm => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
+        }
+        WriteAction::ApplyPreset { field, value, extra } => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            w.form_fields.insert(field.to_string(), value);
+            if let Some((ek, ev)) = extra {
+                w.form_fields.insert(ek.to_string(), ev);
+            }
+            if field != "currency" {
+                w.nav_right(WriteRightView::RecordForm, -1.0);
+            }
+        }
+        WriteAction::ApplyWifi(wp) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            w.form_fields.insert("ssid".to_string(), wp.ssid);
+            w.form_fields.insert("password".to_string(), wp.password);
+            w.form_fields.insert("auth".to_string(), wp.auth);
+            w.form_fields.insert("enc".to_string(), wp.enc);
+            w.nav_right(WriteRightView::RecordForm, -1.0);
+        }
+        WriteAction::ApplyBt(bt) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let w = &mut g.tools_write;
+            w.form_fields.insert("mac".to_string(), bt.mac);
+            w.form_fields.insert("name".to_string(), bt.name);
+            w.nav_right(WriteRightView::RecordForm, -1.0);
+        }
+        WriteAction::RefreshWifi => {
+            let (sink, c) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.wifi_loading = true;
+                (g.tools_write.async_updates.clone(), ctx.clone())
+            };
+            spawn_wifi_scan(sink, c);
+        }
+        WriteAction::RefreshBt => {
+            let (sink, c) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.bt_loading = true;
+                (g.tools_write.async_updates.clone(), ctx.clone())
+            };
+            spawn_bt_scan(sink, c);
+        }
+        WriteAction::LookupPlayStore(input) => {
+            let (rt, sink, c) = {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.play_busy = true;
+                g.tools_write.play_status = None;
+                (g.rt.clone(), g.tools_write.async_updates.clone(), ctx.clone())
+            };
+            rt.spawn(async move {
+                let found = resolve_play_store_package_id(&input).await;
+                sink.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(AsyncWriteUpdate::PlayResolved(found));
+                c.request_repaint();
+            });
+        }
+        WriteAction::PickFileForRecord => {
+            let path = pick_open_file(
+                if snap.lang_is_es { "Seleccionar archivo" } else { "Select file" },
+                &[("All files", "*.*")],
+            );
+            if let Some(p) = path {
+                let uri = format!("file:///{}", p.to_string_lossy().replace('\\', "/"));
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                g.tools_write.form_fields.insert("url".to_string(), uri);
+                g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
+            }
+        }
+        WriteAction::ToggleVerify => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.verify_after_write = !g.tools_write.verify_after_write;
+        }
+        WriteAction::TriggerWriteNow => {
+            trigger_physical_write(core, snap, ctx);
+        }
+        WriteAction::CancelWait => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.waiting_for_tag = false;
+            g.tools_write.last_sync_auto_uid = None;
+        }
+        WriteAction::DismissResult => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.last_result = None;
+        }
+        WriteAction::EnableSync => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let mut s = g.live.ui_settings.clone();
+            s.tools_sync_enabled = true;
+            g.live.ui_settings.tools_sync_enabled = true;
+            g.ui_settings_dirty_until = Some(Instant::now() + Duration::from_millis(900));
+            let ipc = g.ipc.clone();
+            g.rt.spawn(async move {
+                ipc.update_ui_settings(s).await;
+                let _ = ipc.send_command(IpcCommand::SetPaused { paused: false }).await;
+            });
+        }
+        WriteAction::ImportFromLastTag => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(last_scan) = g.tools_read_history.first().cloned() {
+                let imported: Vec<NdefRecordSpec> = last_scan
+                    .ndef_records
+                    .iter()
+                    .filter_map(parsed_record_to_spec)
+                    .collect();
+                let count = imported.len();
+                if count > 0 {
+                    g.tools_write.records = imported;
+                    g.tools_write.nav_right(WriteRightView::Queue, -1.0);
+                    g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                    g.tools_write.last_result = Some((
+                        true,
+                        if snap.lang_is_es {
+                            format!("{count} registros importados de {}", last_scan.uid_colon_hex)
+                        } else {
+                            format!("Imported {count} records from {}", last_scan.uid_colon_hex)
+                        },
+                    ));
+                }
+            }
+        }
+        WriteAction::OpenSaveProfile => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.save_prof_name.clear();
+            g.tools_write.save_prof_notes.clear();
+            g.tools_write.nav_right(WriteRightView::SaveProfile, 1.0);
+        }
+        WriteAction::CommitSaveProfile => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let recs = g.tools_write.records.clone();
+            let name = g.tools_write.save_prof_name.clone();
+            let notes = g.tools_write.save_prof_notes.clone();
+            if !recs.is_empty() {
+                let saved = save_or_update_profile(&mut g.tools_write.profiles, &name, &notes, recs, None);
+                g.tools_write.nav_right(WriteRightView::Queue, -1.0);
+                g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                g.tools_write.last_result = Some((
+                    true,
+                    if snap.lang_is_es {
+                        format!("Perfil guardado: {}", saved.name)
+                    } else {
+                        format!("Profile saved: {}", saved.name)
+                    },
+                ));
+            }
+        }
+        WriteAction::OpenProfilesList => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.profile_search.clear();
+            g.tools_write.nav_right(WriteRightView::Profiles, 1.0);
+        }
+        WriteAction::LoadProfile(idx) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = g.tools_write.profiles.get(idx).cloned() {
+                g.tools_write.records = p.records;
+                g.tools_write.nav_right(WriteRightView::Queue, -1.0);
+                g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                g.tools_write.last_result = Some((
+                    true,
+                    if snap.lang_is_es {
+                        format!("Perfil cargado: {}", p.name)
+                    } else {
+                        format!("Loaded profile: {}", p.name)
+                    },
+                ));
+            }
+        }
+        WriteAction::DeleteProfile(id) => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            delete_profile(&mut g.tools_write.profiles, &id);
+        }
+        WriteAction::ExportProfilesJson => {
+            if let Some(path) = pick_save_file(
+                if snap.lang_is_es { "Exportar perfiles JSON" } else { "Export profiles JSON" },
+                &[("JSON files", "*.json")],
+                "nfc_bridge_profiles.json",
+            ) {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                let target = if path.extension().is_none() {
+                    path.with_extension("json")
+                } else {
+                    path
+                };
+                match export_profiles_json(&g.tools_write.profiles)
+                    .and_then(|json| std::fs::write(&target, json).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                        g.tools_write.last_result = Some((
+                            true,
+                            if snap.lang_is_es {
+                                format!("Exportado a {}", target.display())
+                            } else {
+                                format!("Exported to {}", target.display())
+                            },
+                        ));
+                    }
+                    Err(e) => g.tools_write.last_result = Some((false, e)),
+                }
+            }
+        }
+        WriteAction::ImportProfilesJson => {
+            if let Some(path) = pick_open_file(
+                if snap.lang_is_es { "Importar perfiles JSON" } else { "Import profiles JSON" },
+                &[("JSON files", "*.json")],
+            ) {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|raw| import_profiles_json(&mut g.tools_write.profiles, &raw))
+                {
+                    Ok(cnt) => {
+                        g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                        g.tools_write.last_result = Some((
+                            true,
+                            if snap.lang_is_es {
+                                format!("{cnt} perfiles importados")
+                            } else {
+                                format!("Imported {cnt} profiles")
+                            },
+                        ));
+                    }
+                    Err(e) => g.tools_write.last_result = Some((false, e)),
+                }
+            }
+        }
+        WriteAction::ImportCsvBatches => {
+            if let Some(path) = pick_open_file(
+                if snap.lang_is_es { "Importar CSV por lotes" } else { "Import CSV batches" },
+                &[("CSV files", "*.csv"), ("All files", "*.*")],
+            ) {
+                let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(raw) = std::fs::read_to_string(&path) {
+                    let batches = parse_csv_to_batches(&raw);
+                    if !batches.is_empty() {
+                        let cnt = batches.len();
+                        g.tools_write.records = batches[0].clone();
+                        g.tools_write.csv_queue = batches;
+                        g.tools_write.csv_cursor = 0;
+                        g.tools_write.nav_right(WriteRightView::Queue, -1.0);
+                        g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                        g.tools_write.last_result = Some((
+                            true,
+                            if snap.lang_is_es {
+                                format!("Lote CSV cargado ({cnt} etiquetas)")
+                            } else {
+                                format!("CSV batch loaded ({cnt} tags)")
+                            },
+                        ));
+                    } else {
+                        g.tools_write.last_result = Some((
+                            false,
+                            if snap.lang_is_es {
+                                "El CSV no contiene filas NDEF válidas".to_string()
+                            } else {
+                                "CSV contains no valid NDEF rows".to_string()
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        WriteAction::CsvPrev => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if g.tools_write.csv_cursor > 0 {
+                g.tools_write.csv_cursor -= 1;
+                let idx = g.tools_write.csv_cursor;
+                if let Some(row) = g.tools_write.csv_queue.get(idx).cloned() {
+                    g.tools_write.records = row;
+                }
+            }
+        }
+        WriteAction::CsvNext => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if g.tools_write.csv_cursor + 1 < g.tools_write.csv_queue.len() {
+                g.tools_write.csv_cursor += 1;
+                let idx = g.tools_write.csv_cursor;
+                if let Some(row) = g.tools_write.csv_queue.get(idx).cloned() {
+                    g.tools_write.records = row;
+                }
+            }
+        }
+        WriteAction::CsvLoadCurrent => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            let idx = g.tools_write.csv_cursor;
+            if let Some(row) = g.tools_write.csv_queue.get(idx).cloned() {
+                g.tools_write.records = row;
+                g.tools_write.nav_right(WriteRightView::Queue, -1.0);
+            }
+        }
+        WriteAction::CsvClear => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            g.tools_write.csv_queue.clear();
+            g.tools_write.csv_cursor = 0;
+        }
+        WriteAction::ToggleHce => {
+            let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+            if g.tools_write.hce_active {
+                if g.ipc.request_hce_command(false, String::new(), String::new()) {
+                    g.tools_write.hce_active = false;
+                    g.tools_write.hce_summary.clear();
+                }
+            } else {
+                let bytes = encode_message_bytes(&g.tools_write.records);
+                if bytes.is_empty() {
+                    return;
+                }
+                let summary = g
+                    .tools_write
+                    .records
+                    .first()
+                    .map(summarize_spec)
+                    .unwrap_or_else(|| format!("{} bytes", bytes.len()));
+                let hex = encode_hex_upper(&bytes);
+                if g.ipc.request_hce_command(true, hex, summary.clone()) {
+                    g.tools_write.hce_active = true;
+                    g.tools_write.hce_summary = summary;
+                    g.tools_write.nav_left(WriteLeftView::Root, -1.0);
+                } else {
+                    g.tools_write.last_result = Some((
+                        false,
+                        if snap.lang_is_es {
+                            "Conecta un teléfono Android por Sync para emular HCE".to_string()
+                        } else {
+                            "Connect an Android phone via Sync to emulate HCE".to_string()
+                        },
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn trigger_physical_write(
+    core: &Arc<Mutex<SharedUiCore>>,
+    snap: &WriteSnapshot,
+    ctx: &egui::Context,
+) {
+    let (ndef_bytes, verify, pcsc_mon, ipc, sink) = {
+        let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = encode_message_bytes(&g.tools_write.records);
+        if bytes.is_empty() {
+            return;
+        }
+        let verify = g.tools_write.verify_after_write;
+        let sync_ready = snap.tools_sync_enabled && snap.driver_online && snap.connected && !snap.paused;
+        let has_pcsc = !snap.pcsc_readers.is_empty();
+
+        if !sync_ready && !has_pcsc {
+            g.tools_write.last_result = Some((
+                false,
+                if snap.lang_is_es {
+                    "Activa Sync o conecta un lector NFC PC/SC por USB para escribir".to_string()
+                } else {
+                    "Enable Sync or attach a USB PC/SC reader to write".to_string()
+                },
+            ));
+            return;
+        }
+
+        if sync_ready && snap.live_tag_present {
+            g.tools_write.write_busy = true;
+            g.tools_write.waiting_for_tag = false;
+            g.tools_write.last_result = None;
+            let hex = encode_hex_upper(&bytes);
+            if !g.ipc.request_write_tag(hex, verify) {
+                g.tools_write.write_busy = false;
+                g.tools_write.last_result = Some((false, "IPC Write dispatch failed".to_string()));
+            }
+            return;
+        }
+
+        if has_pcsc {
+            // Intenta escritura directa si ya hay tarjeta en el lector PC/SC; si responde "Acerca una etiqueta...", pasa a modo espera.
+            g.tools_write.write_busy = true;
+            g.tools_write.waiting_for_tag = true;
+            g.tools_write.last_result = None;
+        } else {
+            // Sync listo sin etiqueta presente -> esperar etiqueta
+            g.tools_write.waiting_for_tag = true;
+            g.tools_write.last_sync_auto_uid = None;
+            g.tools_write.last_result = None;
+            return;
+        }
+
+        (
+            bytes,
+            verify,
+            g.pcsc.clone(),
+            g.ipc.clone(),
+            g.tools_write.async_updates.clone(),
+        )
+    };
+    let _ = ipc;
+    let c = ctx.clone();
+    std::thread::Builder::new()
+        .name("nb-pcsc-write".to_string())
+        .spawn(move || {
+            let res = pcsc_mon.trigger_write_pcsc(ndef_bytes, verify);
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(AsyncWriteUpdate::PcscWriteDone(res));
+            c.request_repaint();
+        })
+        .ok();
+}
+
+pub(crate) fn poll_tools_write(core: &Arc<Mutex<SharedUiCore>>, ctx: &egui::Context) {
+    let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
+    if g.product_slug != "tools" {
+        return;
+    }
+
+    let async_updates = g.tools_write.take_async_updates();
+    for upd in async_updates {
+        match upd {
+            AsyncWriteUpdate::PlayResolved(pkg_opt) => {
+                g.tools_write.play_busy = false;
+                if let Some(pkg) = pkg_opt {
+                    g.tools_write
+                        .form_fields
+                        .insert("package".to_string(), pkg);
+                    g.tools_write.play_status = None;
+                    g.tools_write.nav_right(WriteRightView::RecordForm, -1.0);
+                } else {
+                    let msg = if g.i18n.resolve_lang_code(g.current_lang()) == "es" {
+                        "No se encontró un package ID válido en ese enlace".to_string()
+                    } else {
+                        "Could not resolve a valid Android package ID".to_string()
+                    };
+                    g.tools_write.play_status = Some(msg);
+                }
+            }
+            AsyncWriteUpdate::WifiLoaded(list) => {
+                g.tools_write.wifi_profiles = list;
+                g.tools_write.wifi_loading = false;
+                g.tools_write.wifi_loaded_once = true;
+            }
+            AsyncWriteUpdate::BtLoaded(list) => {
+                g.tools_write.bt_devices = list;
+                g.tools_write.bt_loading = false;
+                g.tools_write.bt_loaded_once = true;
+            }
+            AsyncWriteUpdate::PcscWriteDone(res) => {
+                g.tools_write.write_busy = false;
+                match res {
+                    Ok((_, _, msg)) => {
+                        g.tools_write.waiting_for_tag = false;
+                        g.tools_write.last_result = Some((true, msg));
+                        advance_csv_if_active(&mut g.tools_write);
+                    }
+                    Err(e) => {
+                        if g.tools_write.waiting_for_tag
+                            && (e.contains("Acerca una etiqueta") || e.contains("Hold"))
+                        {
+                            // Sigue esperando tarjeta PC/SC o Sync
+                        } else {
+                            g.tools_write.waiting_for_tag = false;
+                            g.tools_write.last_result = Some((false, e));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for res in g.ipc.take_write_results() {
+        g.tools_write.write_busy = false;
+        g.tools_write.waiting_for_tag = false;
+        g.tools_write.last_result = Some((res.success, res.message));
+        if res.success {
+            advance_csv_if_active(&mut g.tools_write);
+        }
+    }
+
+    for hce in g.ipc.take_hce_results() {
+        g.tools_write.hce_active = hce.active;
+        if !hce.success {
+            g.tools_write.last_result = Some((false, hce.message));
+        }
+    }
+
+    // Si estamos esperando etiqueta para escribir en modo Escribir:
+    if g.tools_tab == crate::ui::state::ToolsTab::Write
+        && g.tools_write.waiting_for_tag
+        && !g.tools_write.write_busy
+    {
+        let sync_ready = g.live.ui_settings.tools_sync_enabled
+            && g.live.driver_online
+            && g.live.connected
+            && !g.live.paused;
+        if sync_ready && g.live.tag_present {
+            if let Some(ref uid) = g.live.tag_uid {
+                if g.tools_write.last_sync_auto_uid.as_deref() != Some(uid.as_str()) {
+                    g.tools_write.last_sync_auto_uid = Some(uid.clone());
+                    let bytes = encode_message_bytes(&g.tools_write.records);
+                    if !bytes.is_empty() {
+                        g.tools_write.write_busy = true;
+                        let hex = encode_hex_upper(&bytes);
+                        let verify = g.tools_write.verify_after_write;
+                        if !g.ipc.request_write_tag(hex, verify) {
+                            g.tools_write.write_busy = false;
+                        }
+                    }
+                }
+            }
+        } else if !g.pcsc.readers().is_empty() {
+            let should_probe = g
+                .tools_write
+                .last_pcsc_probe_at
+                .map(|t| t.elapsed() >= Duration::from_millis(650))
+                .unwrap_or(true);
+            if should_probe {
+                g.tools_write.last_pcsc_probe_at = Some(Instant::now());
+                let bytes = encode_message_bytes(&g.tools_write.records);
+                if !bytes.is_empty() {
+                    g.tools_write.write_busy = true;
+                    let verify = g.tools_write.verify_after_write;
+                    let pcsc_mon = g.pcsc.clone();
+                    let sink = g.tools_write.async_updates.clone();
+                    let c = ctx.clone();
+                    std::thread::Builder::new()
+                        .name("nb-pcsc-wait-write".to_string())
+                        .spawn(move || {
+                            let res = pcsc_mon.trigger_write_pcsc(bytes, verify);
+                            sink.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(AsyncWriteUpdate::PcscWriteDone(res));
+                            c.request_repaint();
+                        })
+                        .ok();
+                }
+            }
+        }
+    }
+}
+
+fn advance_csv_if_active(w: &mut ToolsWriteState) {
+    if !w.csv_queue.is_empty() && w.csv_cursor + 1 < w.csv_queue.len() {
+        w.csv_cursor += 1;
+        if let Some(next_recs) = w.csv_queue.get(w.csv_cursor).cloned() {
+            w.records = next_recs;
+        }
+    }
+}
+
+fn spawn_wifi_scan(sink: Arc<Mutex<Vec<AsyncWriteUpdate>>>, ctx: egui::Context) {
+    std::thread::Builder::new()
+        .name("nb-wifi-scan".to_string())
+        .spawn(move || {
+            let list = enumerate_windows_wifi_profiles();
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(AsyncWriteUpdate::WifiLoaded(list));
+            ctx.request_repaint();
+        })
+        .ok();
+}
+
+fn spawn_bt_scan(sink: Arc<Mutex<Vec<AsyncWriteUpdate>>>, ctx: egui::Context) {
+    std::thread::Builder::new()
+        .name("nb-bt-scan".to_string())
+        .spawn(move || {
+            let list = enumerate_windows_bluetooth_devices();
+            sink.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(AsyncWriteUpdate::BtLoaded(list));
+            ctx.request_repaint();
+        })
+        .ok();
+}
+
+// ── Primitivas compartidas de layout/pintado para `Escribir` ───────────────
+
+fn render_nav_header(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    title: &str,
+    back_id: Id,
+    _extra: Option<(char, Id)>,
+) -> bool {
+    render_nav_header_pair(ui, pal, title, back_id, None).0
+}
+
+fn render_nav_header_pair(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    title: &str,
+    back_id: Id,
+    extra: Option<(char, Id)>,
+) -> (bool, bool) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
+
+    let back_r = Rect::from_min_size(Pos2::new(r.min.x, r.center().y - 13.0), Vec2::splat(26.0));
+    let back_resp = ui.interact(back_r, back_id, Sense::click());
+    if back_resp.hovered() {
+        ui.painter()
+            .rect_filled(back_r, CornerRadius::same(7), pal.surface_elevated);
+    }
+    paint_glyph(
+        ui.painter(),
+        back_r.center(),
+        glyph::ARROW_BACK,
+        16.0,
+        if back_resp.hovered() {
+            pal.on_surface
+        } else {
+            pal.on_surface_muted
+        },
+    );
+
+    let title_font = semibold(14.5);
+    let dy = cap_center_offset_y(ui.painter(), &title_font);
+    let max_tw = (r.width() - if extra.is_some() { 68.0 } else { 36.0 }).max(60.0);
+    let gal = ui.painter().layout_no_wrap(
+        ellipsize(title, max_tw, 14.5),
+        title_font,
+        pal.on_surface,
+    );
+    ui.painter().galley(
+        Pos2::new(r.min.x + 32.0, r.center().y - dy),
+        gal,
+        pal.on_surface,
+    );
+
+    let mut extra_clicked = false;
+    if let Some((ic, eid)) = extra {
+        let er = Rect::from_min_size(
+            Pos2::new(r.max.x - 28.0, r.center().y - 14.0),
+            Vec2::splat(28.0),
+        );
+        let eresp = ui.interact(er, eid, Sense::click());
+        ui.painter().rect(
+            er,
+            CornerRadius::same(8),
+            if eresp.hovered() {
+                pal.accent_soft
+            } else {
+                pal.surface_elevated
+            },
+            Stroke::new(
+                1.0,
+                if eresp.hovered() {
+                    pal.accent_border
+                } else {
+                    pal.outline
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        paint_glyph(
+            ui.painter(),
+            er.center(),
+            ic,
+            15.0,
+            if eresp.hovered() {
+                pal.accent_on_soft
+            } else {
+                pal.on_surface
+            },
+        );
+        extra_clicked = eresp.clicked();
+    }
+
+    (back_resp.clicked(), extra_clicked)
+}
+
+fn render_search_box(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    buf: &mut String,
+    hint: &str,
+    id: Id,
+) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+    ui.painter().rect(
+        r,
+        CornerRadius::same(8),
+        pal.surface_card,
+        Stroke::new(1.0, pal.outline),
+        StrokeKind::Inside,
+    );
+    paint_glyph(
+        ui.painter(),
+        Pos2::new(r.min.x + 15.0, r.center().y),
+        glyph::SEARCH,
+        14.0,
+        pal.on_surface_muted,
+    );
+    let has_clear = !buf.is_empty();
+    let edit_r = Rect::from_min_max(
+        Pos2::new(r.min.x + 28.0, r.min.y + 4.0),
+        Pos2::new(r.max.x - if has_clear { 26.0 } else { 8.0 }, r.max.y - 4.0),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(edit_r), |ui| {
+        ui.add_sized(
+            edit_r.size(),
+            egui::TextEdit::singleline(buf)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .hint_text(hint),
+        );
+    });
+    if has_clear {
+        let cr = Rect::from_min_size(Pos2::new(r.max.x - 24.0, r.center().y - 10.0), Vec2::splat(20.0));
+        let cresp = ui.interact(cr, id.with("clr"), Sense::click());
+        paint_glyph(
+            ui.painter(),
+            cr.center(),
+            glyph::CLOSE,
+            13.0,
+            if cresp.hovered() { pal.on_surface } else { pal.on_surface_muted },
+        );
+        if cresp.clicked() {
+            buf.clear();
+        }
+    }
+}
+
+fn paint_centered_btn(
+    painter: &egui::Painter,
+    rect: Rect,
+    pal: &ThemePalette,
+    primary: bool,
+    hovered: bool,
+    icon_ch: Option<char>,
+    label: &str,
+) {
+    let bg = if primary {
+        if hovered {
+            Color32::from_rgb(
+                pal.accent.r().saturating_add(14),
+                pal.accent.g().saturating_add(14),
+                pal.accent.b().saturating_add(14),
+            )
+        } else {
+            pal.accent
+        }
+    } else if hovered {
+        pal.surface_elevated
+    } else {
+        pal.surface
+    };
+    let border = if primary { pal.accent } else { pal.outline };
+    let fg = if primary { pal.on_accent } else { pal.on_surface };
+    painter.rect(
+        rect,
+        CornerRadius::same(8),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let font = semibold(12.2);
+    let gal = painter.layout_no_wrap(label.to_string(), font.clone(), fg);
+    let dy = cap_center_offset_y(painter, &font);
+    if let Some(ic) = icon_ch {
+        let ic_w = 14.0;
+        let gap = 6.0;
+        let total = ic_w + gap + gal.size().x;
+        let sx = rect.center().x - total * 0.5;
+        paint_glyph(painter, Pos2::new(sx + ic_w * 0.5, rect.center().y), ic, ic_w, fg);
+        painter.galley(Pos2::new(sx + ic_w + gap, rect.center().y - dy), gal, fg);
+    } else {
+        painter.galley(
+            Pos2::new(rect.center().x - gal.size().x * 0.5, rect.center().y - dy),
+            gal,
+            fg,
+        );
+    }
+}
+
+fn paint_small_btn(
+    ui: &mut egui::Ui,
+    pal: &ThemePalette,
+    pos: Pos2,
+    id: Id,
+    label: &str,
+    accent: bool,
+) -> Option<()> {
+    let font = semibold(11.0);
+    let gal = ui.painter().layout_no_wrap(
+        label.to_string(),
+        font.clone(),
+        if accent { pal.accent_on_soft } else { pal.on_surface },
+    );
+    let w = (gal.size().x + 14.0).min(86.0);
+    let r = Rect::from_min_size(pos, Vec2::new(w, 22.0));
+    let resp = ui.interact(r, id, Sense::click());
+    ui.painter().rect(
+        r,
+        CornerRadius::same(6),
+        if accent { pal.accent_soft } else if resp.hovered() { pal.surface_elevated } else { pal.surface },
+        Stroke::new(1.0, if accent { pal.accent_border } else { pal.outline }),
+        StrokeKind::Inside,
+    );
+    let dy = cap_center_offset_y(ui.painter(), &font);
+    let fg = if accent { pal.accent_on_soft } else { pal.on_surface };
+    ui.painter()
+        .galley(Pos2::new(r.center().x - gal.size().x * 0.5, r.center().y - dy), gal, fg);
+    if resp.clicked() { Some(()) } else { None }
+}
+
+fn paint_notice_card(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    border: Color32,
+    fg: Color32,
+    icon_ch: char,
+    msg: &str,
+    btn: Option<(&str, Id)>,
+) -> bool {
+    let w = ui.available_width();
+    let reserve_btn = btn.map(|_| 78.0).unwrap_or(10.0);
+    let text_gal = ui.painter().layout(
+        msg.to_string(),
+        FontId::proportional(11.5),
+        fg,
+        (w - 38.0 - reserve_btn).max(80.0),
+    );
+    let h = (text_gal.size().y + 16.0).max(36.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    ui.painter().rect(
+        r,
+        CornerRadius::same(9),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    paint_glyph(
+        ui.painter(),
+        Pos2::new(r.min.x + 16.0, r.center().y),
+        icon_ch,
+        15.0,
+        fg,
+    );
+    ui.painter().galley(
+        Pos2::new(r.min.x + 30.0, r.center().y - text_gal.size().y * 0.5),
+        text_gal,
+        fg,
+    );
+    if let Some((lbl, id)) = btn {
+        let bfont = semibold(11.0);
+        let bgal = ui.painter().layout_no_wrap(lbl.to_string(), bfont.clone(), fg);
+        let bw = bgal.size().x + 14.0;
+        let br = Rect::from_min_size(
+            Pos2::new(r.max.x - bw - 8.0, r.center().y - 11.0),
+            Vec2::new(bw, 22.0),
+        );
+        let resp = ui.interact(br, id, Sense::click());
+        ui.painter().rect(
+            br,
+            CornerRadius::same(6),
+            if resp.hovered() {
+                Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 28)
+            } else {
+                Color32::TRANSPARENT
+            },
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+        let dy = cap_center_offset_y(ui.painter(), &bfont);
+        ui.painter()
+            .galley(Pos2::new(br.center().x - bgal.size().x * 0.5, br.center().y - dy), bgal, fg);
+        return resp.clicked();
+    }
+    false
+}
+
+fn ellipsize(s: &str, max_w: f32, font_size: f32) -> String {
+    let approx_chars = (max_w / (font_size * 0.53)).floor().max(6.0) as usize;
+    let total = s.chars().count();
+    if total <= approx_chars {
+        s.to_string()
+    } else {
+        s.chars()
+            .take(approx_chars.saturating_sub(1))
+            .chain(std::iter::once('…'))
+            .collect()
+    }
+}

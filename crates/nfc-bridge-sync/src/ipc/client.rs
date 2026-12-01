@@ -1,7 +1,7 @@
 use super::models::{
-    load_ui_settings_for, save_ui_settings_for, DesktopLiveState, InvalidPairingNoticeState,
-    IpcCommand, IpcEvent, IssuedQrData, PendingMobileSwitchState, SyncUiSettings,
-    TagInspectedPayload, TransportSnapshotData,
+    load_ui_settings_for, save_ui_settings_for, DesktopLiveState, HceEmulationResultPayload,
+    InvalidPairingNoticeState, IpcCommand, IpcEvent, IssuedQrData, PendingMobileSwitchState,
+    SyncUiSettings, TagInspectedPayload, TagWriteResultPayload, TransportSnapshotData,
 };
 use super::uri::{build_wifi_direct_qr_uri, normalize_hex_color};
 use crate::driver_manager::{DriverManager, DriverStatus, DRIVER_NAMED_PIPE};
@@ -24,6 +24,8 @@ pub struct DriverIpcClient {
     state_notify: Arc<Notify>,
     auto_inspect_tags: Arc<AtomicBool>,
     pending_inspected: Arc<StdMutex<Vec<TagInspectedPayload>>>,
+    pending_write_results: Arc<StdMutex<Vec<TagWriteResultPayload>>>,
+    pending_hce_results: Arc<StdMutex<Vec<HceEmulationResultPayload>>>,
     last_auto_inspect_uid: Arc<StdMutex<Option<(String, Instant)>>>,
 }
 
@@ -54,6 +56,8 @@ impl DriverIpcClient {
             state_notify: Arc::new(Notify::new()),
             auto_inspect_tags: Arc::new(AtomicBool::new(false)),
             pending_inspected: Arc::new(StdMutex::new(Vec::new())),
+            pending_write_results: Arc::new(StdMutex::new(Vec::new())),
+            pending_hce_results: Arc::new(StdMutex::new(Vec::new())),
             last_auto_inspect_uid: Arc::new(StdMutex::new(None)),
         }
     }
@@ -100,6 +104,64 @@ impl DriverIpcClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_empty()
+    }
+
+    pub fn take_write_results(&self) -> Vec<TagWriteResultPayload> {
+        let mut guard = self
+            .pending_write_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn has_pending_write_results(&self) -> bool {
+        !self
+            .pending_write_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    pub fn take_hce_results(&self) -> Vec<HceEmulationResultPayload> {
+        let mut guard = self
+            .pending_hce_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    }
+
+    pub fn has_pending_hce_results(&self) -> bool {
+        !self
+            .pending_hce_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    pub fn request_write_tag(&self, ndef_hex: String, verify: bool) -> bool {
+        if let Ok(guard) = self.cmd_tx.try_lock() {
+            if let Some(ref tx) = *guard {
+                return tx
+                    .try_send(IpcCommand::WriteAttachedTag { ndef_hex, verify })
+                    .is_ok();
+            }
+        }
+        false
+    }
+
+    pub fn request_hce_command(&self, enable: bool, ndef_hex: String, summary: String) -> bool {
+        if let Ok(guard) = self.cmd_tx.try_lock() {
+            if let Some(ref tx) = *guard {
+                return tx
+                    .try_send(IpcCommand::SendHceCommand {
+                        enable,
+                        ndef_hex,
+                        summary,
+                    })
+                    .is_ok();
+            }
+        }
+        false
     }
 
     pub fn notifier(&self) -> Arc<Notify> {
@@ -814,6 +876,40 @@ impl DriverIpcClient {
                     *guard = None;
                 }
                 info!("[Driver] Etiqueta NFC retirada del campo.");
+            }
+            IpcEvent::TagWriteResult {
+                success,
+                bytes_written,
+                verified,
+                message,
+            } => {
+                let mut guard = self
+                    .pending_write_results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push(TagWriteResultPayload {
+                    success,
+                    bytes_written,
+                    verified,
+                    message,
+                });
+                self.state_notify.notify_waiters();
+            }
+            IpcEvent::HceEmulationResult {
+                success,
+                active,
+                message,
+            } => {
+                let mut guard = self
+                    .pending_hce_results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push(HceEmulationResultPayload {
+                    success,
+                    active,
+                    message,
+                });
+                self.state_notify.notify_waiters();
             }
             IpcEvent::Error { message } => {
                 warn!("[Driver Error] {}", message);

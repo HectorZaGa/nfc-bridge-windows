@@ -9,7 +9,7 @@
 #![cfg(target_os = "windows")]
 
 mod brand_svg;
-mod icons;
+pub mod icons;
 mod main_window;
 mod options;
 mod qr;
@@ -187,6 +187,7 @@ pub fn run_desktop_ui(
         tools_read_history: initial_history,
         tools_selected_scan_id: initial_selected_scan,
         tools_read_raw_expanded: false,
+        tools_write: main_window::tools_write::ToolsWriteState::new(product_slug == "tools"),
         logs_errors_only: false,
         logs_export_msg: None,
     }));
@@ -363,7 +364,9 @@ fn spawn_state_sync_loop(
             // Comparación estructural directa sin serialización JSON (cero asignaciones en reposo)
             let changed = last_live.as_ref() != Some(&st)
                 || last_upd.as_ref() != Some(&upd)
-                || ipc_bg.has_pending_inspected();
+                || ipc_bg.has_pending_inspected()
+                || ipc_bg.has_pending_write_results()
+                || ipc_bg.has_pending_hce_results();
             if changed {
                 last_live = Some(st.clone());
                 last_upd = Some(upd.clone());
@@ -490,9 +493,10 @@ impl NfcBridgeEguiApp {
         let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
         let is_tools = g.product_slug == "tools";
         let in_read = is_tools && g.tools_tab == ToolsTab::Read;
+        let in_write = is_tools && g.tools_tab == ToolsTab::Write;
 
         g.ipc.set_auto_inspect_tags(in_read);
-        g.pcsc.set_active(in_read);
+        g.pcsc.set_active(in_read || in_write);
         if is_tools && !g.pcsc_spawned {
             g.pcsc_spawned = true;
             g.pcsc.spawn(ctx.clone());
@@ -532,6 +536,9 @@ impl NfcBridgeEguiApp {
         let pcsc_dumps = g.pcsc.take_scans();
 
         if ipc_dumps.is_empty() && pcsc_dumps.is_empty() {
+            return;
+        }
+        if !in_read {
             return;
         }
 
@@ -574,6 +581,7 @@ impl eframe::App for NfcBridgeEguiApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_tray_tooltip();
         self.poll_tools_read(ctx);
+        main_window::tools_write::poll_tools_write(&self.core, ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) {
             let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
