@@ -144,17 +144,22 @@ pub fn ui_settings_path_for(product_slug: &str) -> PathBuf {
     } else {
         "sync_ui_settings.json"
     };
+    app_data_file_path(file_name)
+}
+
+/// Resuelve un archivo persistente dentro del directorio activo (portable o AppData).
+pub fn app_data_file_path(file_name: &str) -> PathBuf {
     let (is_portable, exe_dir) = is_portable_execution();
     if is_portable {
         if let Some(dir) = exe_dir {
-            let local_settings = dir.join(file_name);
-            if !local_settings.exists() {
+            let local_file = dir.join(file_name);
+            if !local_file.exists() {
                 let legacy = installed_app_data_dir().join(file_name);
                 if legacy.exists() {
-                    let _ = std::fs::copy(&legacy, &local_settings);
+                    let _ = std::fs::copy(&legacy, &local_file);
                 }
             }
-            return local_settings;
+            return local_file;
         }
     }
     installed_app_data_dir().join(file_name)

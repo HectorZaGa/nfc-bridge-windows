@@ -49,6 +49,24 @@ pub enum IpcCommand {
     },
     SetAutoAcceptMobileSwitch { enabled: bool },
     RespondMobileSwitch { request_id: String, accept: bool },
+    InspectAttachedTag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagInspectedPayload {
+    pub uid: String,
+    pub technologies: Vec<String>,
+    pub atqa_hex: String,
+    pub sak_hex: String,
+    pub historical_hex: String,
+    pub get_version_hex: Option<String>,
+    pub pages_hex: String,
+    pub page_size: u8,
+    pub cfg_pages_hex: Option<String>,
+    pub cfg_start_page: Option<u16>,
+    pub type4_cc_hex: Option<String>,
+    pub type4_ndef_hex: String,
+    pub read_error: Option<String>,
 }
 
 /// Eventos emitidos por `nfc-bridge-driver` por Named Pipe.
@@ -177,6 +195,33 @@ pub enum IpcEvent {
         uid: String,
         technologies: Vec<String>,
         is_ntag215: bool,
+    },
+    TagInspected {
+        uid: String,
+        #[serde(default)]
+        technologies: Vec<String>,
+        #[serde(default)]
+        atqa_hex: String,
+        #[serde(default)]
+        sak_hex: String,
+        #[serde(default)]
+        historical_hex: String,
+        #[serde(default)]
+        get_version_hex: Option<String>,
+        #[serde(default)]
+        pages_hex: String,
+        #[serde(default)]
+        page_size: u8,
+        #[serde(default)]
+        cfg_pages_hex: Option<String>,
+        #[serde(default)]
+        cfg_start_page: Option<u16>,
+        #[serde(default)]
+        type4_cc_hex: Option<String>,
+        #[serde(default)]
+        type4_ndef_hex: String,
+        #[serde(default)]
+        read_error: Option<String>,
     },
     TagDetached,
     Error {

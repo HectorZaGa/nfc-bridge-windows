@@ -2,6 +2,7 @@ mod device_dropdown;
 pub(crate) mod left_column;
 mod modals;
 pub(crate) mod panels;
+mod tools_read;
 mod tools_shell;
 
 use super::icons::{glyph, paint_glyph, paint_sync_icon, paint_update_down_badge, semibold};
@@ -289,7 +290,11 @@ pub(crate) fn render_main_viewport(
                     .max_rect(content_rect)
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
-                    if is_tools && tools_tab != ToolsTab::Sync {
+                    if is_tools && tools_tab == ToolsTab::Read {
+                        egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
+                            tools_read::render_tools_read_tab(core, ui, &pal);
+                        });
+                    } else if is_tools && tools_tab != ToolsTab::Sync {
                         egui::Frame::new().inner_margin(Margin::same(12)).show(ui, |ui| {
                             render_tools_placeholder_panel(core, ui, &pal, tools_tab);
                         });

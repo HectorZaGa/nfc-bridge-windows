@@ -1,13 +1,14 @@
 use super::models::{
     load_ui_settings_for, save_ui_settings_for, DesktopLiveState, InvalidPairingNoticeState,
     IpcCommand, IpcEvent, IssuedQrData, PendingMobileSwitchState, SyncUiSettings,
-    TransportSnapshotData,
+    TagInspectedPayload, TransportSnapshotData,
 };
 use super::uri::{build_wifi_direct_qr_uri, normalize_hex_color};
 use crate::driver_manager::{DriverManager, DriverStatus, DRIVER_NAMED_PIPE};
 use crate::platform::read_windows_accent_hex;
 use anyhow::Result;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify, RwLock};
@@ -21,6 +22,8 @@ pub struct DriverIpcClient {
     pending_qr_waiter: Arc<Mutex<Option<oneshot::Sender<IssuedQrData>>>>,
     qr_request_lock: Arc<Mutex<()>>,
     state_notify: Arc<Notify>,
+    auto_inspect_tags: Arc<AtomicBool>,
+    pending_inspected: Arc<StdMutex<Vec<TagInspectedPayload>>>,
 }
 
 impl Default for DriverIpcClient {
@@ -48,7 +51,21 @@ impl DriverIpcClient {
             pending_qr_waiter: Arc::new(Mutex::new(None)),
             qr_request_lock: Arc::new(Mutex::new(())),
             state_notify: Arc::new(Notify::new()),
+            auto_inspect_tags: Arc::new(AtomicBool::new(false)),
+            pending_inspected: Arc::new(StdMutex::new(Vec::new())),
         }
+    }
+
+    pub fn set_auto_inspect_tags(&self, enabled: bool) {
+        self.auto_inspect_tags.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn take_inspected_tags(&self) -> Vec<TagInspectedPayload> {
+        let mut guard = self
+            .pending_inspected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
     }
 
     pub fn notifier(&self) -> Arc<Notify> {
@@ -702,6 +719,48 @@ impl DriverIpcClient {
                     technologies.join(", ")
                 };
                 info!("[Driver] Etiqueta NFC detectada: {}", tag_type);
+                if self.auto_inspect_tags.load(Ordering::Relaxed) {
+                    if let Ok(guard) = self.cmd_tx.try_lock() {
+                        if let Some(ref tx) = *guard {
+                            let _ = tx.try_send(IpcCommand::InspectAttachedTag);
+                        }
+                    }
+                }
+            }
+            IpcEvent::TagInspected {
+                uid,
+                technologies,
+                atqa_hex,
+                sak_hex,
+                historical_hex,
+                get_version_hex,
+                pages_hex,
+                page_size,
+                cfg_pages_hex,
+                cfg_start_page,
+                type4_cc_hex,
+                type4_ndef_hex,
+                read_error,
+            } => {
+                let mut guard = self
+                    .pending_inspected
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.push(TagInspectedPayload {
+                    uid,
+                    technologies,
+                    atqa_hex,
+                    sak_hex,
+                    historical_hex,
+                    get_version_hex,
+                    pages_hex,
+                    page_size,
+                    cfg_pages_hex,
+                    cfg_start_page,
+                    type4_cc_hex,
+                    type4_ndef_hex,
+                    read_error,
+                });
             }
             IpcEvent::TagDetached => {
                 {

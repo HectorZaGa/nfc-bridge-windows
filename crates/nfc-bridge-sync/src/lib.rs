@@ -4,6 +4,7 @@ pub mod driver_manager;
 pub mod i18n;
 pub mod ipc;
 pub mod platform;
+pub mod tools;
 #[cfg(target_os = "windows")]
 pub mod ui;
 pub mod updater;

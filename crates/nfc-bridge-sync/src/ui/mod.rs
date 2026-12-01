@@ -25,6 +25,10 @@ use crate::platform::{
     configure_tray_popup_win32, current_tray_input_mask_win32, hide_tray_popup_win32,
     prepare_cloaked_window_win32, restore_main_window_win32, show_tray_popup_at_win32,
 };
+use crate::tools::{
+    build_scan_result, load_read_history, push_scan_to_history, save_read_history,
+    history::MAX_READ_HISTORY, pcsc::PcscMonitor, TagRawDump,
+};
 use crate::updater::DesktopUpdater;
 use eframe::egui;
 use egui::{Pos2, ViewportBuilder, ViewportCommand, ViewportId};
@@ -81,6 +85,13 @@ pub fn run_desktop_ui(
     } else {
         app_config.autostart_with_windows
     };
+
+    let initial_history = if product_slug == "tools" {
+        load_read_history()
+    } else {
+        Vec::new()
+    };
+    let initial_selected_scan = initial_history.first().map(|s| s.id.clone());
 
     let core = Arc::new(Mutex::new(SharedUiCore {
         ipc: ipc.clone(),
@@ -168,6 +179,12 @@ pub fn run_desktop_ui(
         last_dwm_tray_key: None,
         last_dwm_tray_sub_key: None,
         last_visuals_pal: None,
+        pcsc: PcscMonitor::new(),
+        pcsc_spawned: false,
+        tools_read_history: initial_history,
+        tools_selected_scan_id: initial_selected_scan,
+        tools_read_raw_expanded: false,
+        last_auto_inspected_uid: None,
     }));
 
     let mut native_options = eframe::NativeOptions {
@@ -463,6 +480,80 @@ impl NfcBridgeEguiApp {
             let _ = tray.set_tooltip(Some(&next_tip));
         }
     }
+    fn poll_tools_read(&self, ctx: &egui::Context) {
+        let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());
+        let is_tools = g.product_slug == "tools";
+        let in_read = is_tools && g.tools_tab == ToolsTab::Read;
+
+        g.ipc.set_auto_inspect_tags(in_read);
+        g.pcsc.set_active(in_read);
+        if is_tools && !g.pcsc_spawned {
+            g.pcsc_spawned = true;
+            g.pcsc.spawn(ctx.clone());
+        }
+
+        if !is_tools {
+            return;
+        }
+
+        let sync_uid = if g.live.driver_online && g.live.connected && !g.live.paused && g.live.tag_present {
+            g.live.tag_uid.clone()
+        } else {
+            None
+        };
+        g.pcsc.set_sync_tag_uid(sync_uid.clone());
+
+        if in_read {
+            if let Some(ref uid) = sync_uid {
+                let need_auto = g
+                    .last_auto_inspected_uid
+                    .as_ref()
+                    .is_none_or(|(prev_u, at)| prev_u != uid || at.elapsed() > Duration::from_secs(6));
+                if need_auto {
+                    g.last_auto_inspected_uid = Some((uid.clone(), Instant::now()));
+                    let ipc = g.ipc.clone();
+                    g.rt.spawn(async move {
+                        let _ = ipc.send_command(IpcCommand::InspectAttachedTag).await;
+                    });
+                }
+            } else {
+                g.last_auto_inspected_uid = None;
+            }
+        }
+
+        let lang_is_es = g.i18n.resolve_lang_code(g.current_lang()) == "es";
+        let sync_src_label = g
+            .live
+            .device_name
+            .clone()
+            .unwrap_or_else(|| "Android".to_string());
+
+        let ipc_dumps: Vec<TagRawDump> = g
+            .ipc
+            .take_inspected_tags()
+            .into_iter()
+            .filter(|evt| !evt.uid.trim().is_empty())
+            .map(|evt| TagRawDump::from_ipc(sync_src_label.clone(), evt))
+            .collect();
+        let pcsc_dumps = g.pcsc.take_scans();
+
+        if ipc_dumps.is_empty() && pcsc_dumps.is_empty() {
+            return;
+        }
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+
+        for (i, dump) in ipc_dumps.into_iter().chain(pcsc_dumps).enumerate() {
+            let scan = build_scan_result(dump, lang_is_es, now_ms + i as u64);
+            let id = push_scan_to_history(&mut g.tools_read_history, scan, MAX_READ_HISTORY);
+            g.tools_selected_scan_id = Some(id);
+            g.tools_read_raw_expanded = false;
+        }
+        save_read_history(&g.tools_read_history);
+    }
 }
 
 impl eframe::App for NfcBridgeEguiApp {
@@ -476,6 +567,7 @@ impl eframe::App for NfcBridgeEguiApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.sync_tray_tooltip();
+        self.poll_tools_read(ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) {
             let mut g = self.core.lock().unwrap_or_else(|e| e.into_inner());

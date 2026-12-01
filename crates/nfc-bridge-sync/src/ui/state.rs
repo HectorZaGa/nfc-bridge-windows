@@ -129,6 +129,14 @@ pub(crate) struct SharedUiCore {
     pub(crate) last_dwm_tray_key: Option<(bool, Color32)>,
     pub(crate) last_dwm_tray_sub_key: Option<(bool, Color32)>,
     pub(crate) last_visuals_pal: Option<ThemePalette>,
+
+    // Estado Tools -> Leer
+    pub(crate) pcsc: crate::tools::pcsc::PcscMonitor,
+    pub(crate) pcsc_spawned: bool,
+    pub(crate) tools_read_history: Vec<crate::tools::TagScanResult>,
+    pub(crate) tools_selected_scan_id: Option<String>,
+    pub(crate) tools_read_raw_expanded: bool,
+    pub(crate) last_auto_inspected_uid: Option<(String, Instant)>,
 }
 
 impl SharedUiCore {
