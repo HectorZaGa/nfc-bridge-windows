@@ -196,7 +196,7 @@ pub fn run_desktop_ui(
     let mut native_options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(app_title)
-            .with_inner_size([876.0, 556.0])
+            .with_inner_size([876.0, 524.0])
             .with_visible(initial_visible)
             .with_decorations(false)
             .with_resizable(false)

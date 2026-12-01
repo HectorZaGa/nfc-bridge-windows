@@ -15,7 +15,7 @@ use super::super::theme::{hsv_to_rgb, parse_hex_rgb, rgb_to_hsv, ThemePalette};
 use super::super::widgets::toggle_switch;
 use crate::ipc::{IpcCommand, RemoteAppEntry, RemoteContactEntry, RemoteFileEntry};
 use crate::tools::{
-    apps_cache::{decode_base64, load_cached_apps, save_cached_apps},
+    apps_cache::{decode_app_icon_rgba, load_cached_apps, save_cached_apps},
     catalog::{
         enumerate_windows_bluetooth_devices, enumerate_windows_wifi_profiles, meta_for_type,
         picker_symbol_for_type, pick_open_file, pick_save_file, preset_fallback_glyph,
@@ -140,6 +140,7 @@ pub(crate) struct ToolsWriteState {
     pub google_client_secret_input: String,
 
     pub show_3d_advanced: bool,
+    pub active_combo_key: Option<String>,
     pub filament_selected_items: BTreeSet<String>,
     pub filament_collapsed_cats: BTreeSet<String>,
     pub filament_tags_search: String,
@@ -249,6 +250,7 @@ impl ToolsWriteState {
             google_client_id_input: g_cfg.client_id,
             google_client_secret_input: g_cfg.client_secret,
             show_3d_advanced: false,
+            active_combo_key: None,
             filament_selected_items: BTreeSet::new(),
             filament_collapsed_cats: BTreeSet::new(),
             filament_tags_search: String::new(),
@@ -288,6 +290,7 @@ impl ToolsWriteState {
     }
 
     pub fn nav_right(&mut self, next: WriteRightView, dir: f32) {
+        self.active_combo_key = None;
         if self.right_view == next {
             return;
         }
@@ -1497,7 +1500,7 @@ fn render_right_queue(
         }
     });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     let avail_rect = ui.available_rect_before_wrap();
     let footer_h = 114.0;
     let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 72.0);
@@ -1824,7 +1827,7 @@ fn render_right_form(
             .size(11.5)
             .color(pal.on_surface_muted),
     );
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     let avail_rect = ui.available_rect_before_wrap();
     let footer_h = 58.0;
     let footer_min_y = (avail_rect.max.y - footer_h).max(avail_rect.min.y + 60.0);
@@ -1852,6 +1855,8 @@ fn render_right_form(
         let scroll_h = body_rect.height().max(40.0);
         let mut g = core.lock().unwrap_or_else(|e| e.into_inner());
         let w = &mut g.tools_write;
+        let cur_combo_open = w.active_combo_key.clone();
+        let mut next_combo_open = cur_combo_open.clone();
         ScrollArea::vertical()
             .id_salt(("nb_wf_scroll", rtype, pass_tag))
             .max_height(scroll_h)
@@ -1948,44 +1953,147 @@ fn render_right_form(
                             .font(semibold(11.5))
                             .color(pal.on_surface_muted),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     let val = w.form_fields.entry(fd.key.to_string()).or_default();
                     if !fd.options.is_empty() {
-                        let cur_label = val.clone();
                         let combo_w = (ui.available_width() - 4.0).max(100.0);
-                        ui.scope(|ui| {
-                            ui.spacing_mut().interact_size.y = 30.0;
-                            ui.spacing_mut().button_padding = Vec2::new(10.0, 0.0);
-                            let vis = ui.visuals_mut();
-                            vis.widgets.inactive.weak_bg_fill = pal.surface;
-                            vis.widgets.inactive.bg_fill = pal.surface;
-                            vis.widgets.inactive.bg_stroke = Stroke::new(1.0, pal.outline);
-                            vis.widgets.inactive.corner_radius = CornerRadius::same(8);
-                            vis.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.on_surface);
-                            vis.widgets.hovered.weak_bg_fill = pal.surface_elevated;
-                            vis.widgets.hovered.bg_fill = pal.surface_elevated;
-                            vis.widgets.hovered.bg_stroke = Stroke::new(1.0, pal.accent_border);
-                            vis.widgets.hovered.corner_radius = CornerRadius::same(8);
-                            vis.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.on_surface);
-                            vis.widgets.active.weak_bg_fill = pal.surface_elevated;
-                            vis.widgets.active.bg_fill = pal.surface_elevated;
-                            vis.widgets.active.bg_stroke = Stroke::new(1.0, pal.accent);
-                            vis.widgets.active.corner_radius = CornerRadius::same(8);
-                            vis.widgets.active.fg_stroke = Stroke::new(1.0, pal.on_surface);
-                            egui::ComboBox::from_id_salt(("nb_wf_combo", fd.key, pass_tag))
-                                .selected_text(
-                                    RichText::new(cur_label)
-                                        .font(FontId::proportional(12.5))
-                                        .color(pal.on_surface),
-                                )
-                                .width(combo_w)
-                                .height(220.0)
-                                .show_ui(ui, |ui| {
-                                    for opt in fd.options {
-                                        ui.selectable_value(val, (*opt).to_string(), *opt);
-                                    }
+                        let is_open = cur_combo_open.as_deref() == Some(fd.key);
+                        let (btn_r, btn_resp) =
+                            ui.allocate_exact_size(Vec2::new(combo_w, 30.0), Sense::click());
+                        ui.painter().rect(
+                            btn_r,
+                            CornerRadius::same(8),
+                            if is_open || btn_resp.hovered() {
+                                pal.surface_elevated
+                            } else {
+                                pal.surface
+                            },
+                            Stroke::new(
+                                1.0,
+                                if is_open && pass_tag == "main" {
+                                    pal.accent
+                                } else if btn_resp.hovered() {
+                                    pal.accent_border
+                                } else {
+                                    pal.outline
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        let lbl_font = FontId::proportional(12.5);
+                        let lbl_gal = ui.painter().layout_no_wrap(
+                            ellipsize(val.as_str(), (combo_w - 34.0).max(40.0), 12.5),
+                            lbl_font.clone(),
+                            pal.on_surface,
+                        );
+                        let ldy = cap_center_offset_y(ui.painter(), &lbl_font);
+                        ui.painter().galley(
+                            Pos2::new(btn_r.min.x + 10.0, btn_r.center().y - ldy),
+                            lbl_gal,
+                            pal.on_surface,
+                        );
+                        paint_glyph(
+                            ui.painter(),
+                            Pos2::new(btn_r.max.x - 14.0, btn_r.center().y),
+                            if is_open && pass_tag == "main" {
+                                glyph::KEYBOARD_ARROW_UP
+                            } else {
+                                glyph::KEYBOARD_ARROW_DOWN
+                            },
+                            16.0,
+                            if is_open && pass_tag == "main" { pal.accent } else { pal.on_surface_muted },
+                        );
+                        if btn_resp.clicked() {
+                            next_combo_open = if is_open {
+                                None
+                            } else {
+                                Some(fd.key.to_string())
+                            };
+                        }
+                        if is_open && pass_tag == "main" {
+                            let popup_pos = Pos2::new(btn_r.left(), btn_r.bottom() + 5.0);
+                            let inner_w = (combo_w - 12.0).max(88.0);
+                            let mut picked: Option<String> = None;
+                            let mut area_r = Rect::NOTHING;
+                            egui::Area::new(Id::unique(("nb_wf_combo_popup", fd.key, pass_tag)))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(popup_pos)
+                                .show(ui.ctx(), |ui| {
+                                    let frame_resp = egui::Frame::new()
+                                        .fill(pal.surface_card)
+                                        .stroke(Stroke::new(1.0, pal.outline))
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::same(5))
+                                        .shadow(egui::Shadow {
+                                            offset: [0, 6],
+                                            blur: 14,
+                                            spread: 0,
+                                            color: Color32::from_black_alpha(if pal.is_dark { 130 } else { 42 }),
+                                        })
+                                        .show(ui, |ui| {
+                                            ui.set_min_width(inner_w);
+                                            ui.set_max_width(inner_w);
+                                            let max_pop_h = (fd.options.len() as f32 * 30.0).min(210.0);
+                                            ScrollArea::vertical()
+                                                .id_salt(("nb_wf_combo_scroll", fd.key, pass_tag))
+                                                .max_height(max_pop_h)
+                                                .auto_shrink([false, true])
+                                                .show(ui, |ui| {
+                                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                                    for opt in fd.options {
+                                                        let selected = val.as_str() == *opt;
+                                                        let row_w = ui.available_width();
+                                                        let (or, oresp) = ui.allocate_exact_size(
+                                                            Vec2::new(row_w, 28.0),
+                                                            Sense::click(),
+                                                        );
+                                                        if selected || oresp.hovered() {
+                                                            ui.painter().rect(
+                                                                or,
+                                                                CornerRadius::same(6),
+                                                                if selected { pal.accent_soft } else { pal.surface_elevated },
+                                                                Stroke::new(
+                                                                    1.0,
+                                                                    if selected { pal.accent_border } else { Color32::TRANSPARENT },
+                                                                ),
+                                                                StrokeKind::Inside,
+                                                            );
+                                                        }
+                                                        let ofont = if selected { semibold(12.2) } else { FontId::proportional(12.2) };
+                                                        let ofg = if selected { pal.accent_on_soft } else { pal.on_surface };
+                                                        let ogal = ui.painter().layout_no_wrap(
+                                                            ellipsize(opt, (row_w - 16.0).max(40.0), 12.2),
+                                                            ofont.clone(),
+                                                            ofg,
+                                                        );
+                                                        let ody = cap_center_offset_y(ui.painter(), &ofont);
+                                                        ui.painter().galley(
+                                                            Pos2::new(or.min.x + 8.0, or.center().y - ody),
+                                                            ogal,
+                                                            ofg,
+                                                        );
+                                                        if oresp.clicked() {
+                                                            picked = Some((*opt).to_string());
+                                                        }
+                                                    }
+                                                });
+                                        });
+                                    area_r = frame_resp.response.rect;
                                 });
-                        });
+                            if let Some(sel) = picked {
+                                *val = sel;
+                                next_combo_open = None;
+                            } else if !btn_resp.clicked()
+                                && ui.ctx().input(|i| i.pointer.any_pressed())
+                                && !ui.ctx().input(|i| {
+                                    i.pointer.interact_pos().is_some_and(|p| {
+                                        area_r.contains(p) || btn_r.contains(p)
+                                    })
+                                })
+                            {
+                                next_combo_open = None;
+                            }
+                        }
                     } else if fd.multiline {
                         let ed_id = ui.make_persistent_id(("nb_wf_edit", fd.key, pass_tag));
                         render_styled_multiline(
@@ -2098,6 +2206,7 @@ fn render_right_form(
                     }
                 }
             });
+        w.active_combo_key = next_combo_open;
 
         let temp_spec = NdefRecordSpec {
             id: String::new(),
@@ -2633,19 +2742,15 @@ fn render_right_picker(
                                     let w = &mut g.tools_write;
                                     if let Some(t) = w.app_icon_textures.get(&app.pkg) {
                                         Some(t.clone())
-                                    } else if let Some(rgba) = decode_base64(&app.icon_rgba_b64) {
-                                        if rgba.len() == 24 * 24 * 4 {
-                                            let img = ColorImage::from_rgba_unmultiplied([24, 24], &rgba);
-                                            let tex = ctx.load_texture(
-                                                format!("nb_app_ico_{}", app.pkg),
-                                                img,
-                                                TextureOptions::LINEAR,
-                                            );
-                                            w.app_icon_textures.insert(app.pkg.clone(), tex.clone());
-                                            Some(tex)
-                                        } else {
-                                            None
-                                        }
+                                    } else if let Some((iw, ih, rgba)) = decode_app_icon_rgba(&app.icon_rgba_b64) {
+                                        let img = ColorImage::from_rgba_unmultiplied([iw, ih], &rgba);
+                                        let tex = ctx.load_texture(
+                                            format!("nb_app_ico_{}", app.pkg),
+                                            img,
+                                            TextureOptions::LINEAR,
+                                        );
+                                        w.app_icon_textures.insert(app.pkg.clone(), tex.clone());
+                                        Some(tex)
                                     } else {
                                         None
                                     }

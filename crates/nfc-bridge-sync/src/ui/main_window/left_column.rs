@@ -218,7 +218,7 @@ pub(crate) fn render_left_column(
             );
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(10.0);
 
     let col_w = ui.available_width();
     let mut sel_btn_rect = Rect::NOTHING;
@@ -572,9 +572,9 @@ pub(crate) fn render_left_column(
             );
         });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
     paint_divider(ui, pal);
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
     ui.horizontal(|ui| {
         ui.label(
@@ -590,7 +590,7 @@ pub(crate) fn render_left_column(
             );
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(10.0);
 
     let rows = [
         ("usb", glyph::USB, "method_usb_title", "method_usb_desc"),
@@ -615,8 +615,8 @@ pub(crate) fn render_left_column(
         ),
     ];
 
-    let gap_y = 4.0;
-    let card_h = ((ui.available_height() - gap_y * 4.0) / 5.0).clamp(40.0, 48.0);
+    let gap_y = 6.0;
+    let card_h = ((ui.available_height() - gap_y * 4.0) / 5.0).clamp(40.0, 52.0);
     for (idx, (key, ic, tk, dk)) in rows.iter().enumerate() {
         let selected = active_panel == *key;
         let (title, desc) = {

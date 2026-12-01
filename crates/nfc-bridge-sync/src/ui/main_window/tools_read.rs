@@ -349,23 +349,57 @@ fn render_waiting_hero(
             badge_fg,
         );
 
-        ui.add_space(16.0);
-        let (cr, _) = ui.allocate_exact_size(Vec2::splat(60.0), Sense::hover());
-        ui.painter().circle(
-            cr.center(),
-            29.0,
-            if ready { pal.accent_soft } else { pal.surface_elevated },
-            Stroke::new(1.0, if ready { pal.accent_border } else { pal.outline }),
-        );
-        paint_glyph(
-            ui.painter(),
-            cr.center(),
-            glyph::NFC,
-            26.0,
-            if ready { pal.accent_on_soft } else { pal.on_surface_muted },
-        );
+        ui.add_space(10.0);
+        let (cr, _) = ui.allocate_exact_size(Vec2::splat(94.0), Sense::hover());
+        let center = cr.center();
+        if ready {
+            let t_sec = ui.input(|i| i.time) as f32;
+            let phase1 = (t_sec / 2.2).fract();
+            let phase2 = ((t_sec - 0.40) / 2.2).rem_euclid(1.0);
+            for ph in [phase1, phase2] {
+                let r = 30.0 + ph * 17.0;
+                let alpha = ((1.0 - ph) * 105.0).round().clamp(0.0, 255.0) as u8;
+                ui.painter().circle_stroke(
+                    center,
+                    r,
+                    Stroke::new(
+                        1.8,
+                        Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), alpha),
+                    ),
+                );
+            }
+            let breathe = 1.0 + 0.04 * (t_sec * std::f32::consts::PI / 1.1).sin();
+            ui.painter().circle(
+                center,
+                29.0 * breathe,
+                pal.accent_soft,
+                Stroke::new(1.25, pal.accent_border),
+            );
+            paint_glyph(
+                ui.painter(),
+                center,
+                glyph::NFC,
+                26.0 * breathe,
+                pal.accent_on_soft,
+            );
+            ui.ctx().request_repaint();
+        } else {
+            ui.painter().circle(
+                center,
+                29.0,
+                pal.surface_elevated,
+                Stroke::new(1.0, pal.outline),
+            );
+            paint_glyph(
+                ui.painter(),
+                center,
+                glyph::NFC,
+                26.0,
+                pal.on_surface_muted,
+            );
+        }
 
-        ui.add_space(14.0);
+        ui.add_space(10.0);
         ui.label(RichText::new(title).font(semibold(17.0)).color(pal.on_surface));
         ui.add_space(6.0);
         ui.allocate_ui_with_layout(
@@ -546,7 +580,7 @@ fn render_history_column(
         });
     });
 
-    ui.add_space(6.0);
+    ui.add_space(10.0);
 
     // Barra compacta de estado del lector activo (Sync móvil / PC/SC)
     let bar_w = ui.available_width();
